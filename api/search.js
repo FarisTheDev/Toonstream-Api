@@ -16,12 +16,11 @@ export default async function handler(request) {
     if (!Number.isInteger(page) || page < 1)
       return json({ success: false, error: 'Page must be 1 or greater.' }, 400);
 
-    // The target currently serves the home page for its WordPress-style ?s=
-    // query, but keep this standard path so search can work if the source
-    // re-enables its native search endpoint.
+    // Tooniboy serves native search results at /s?q=..., not the old
+    // WordPress-style /?s=... route.
     const path = page > 1
-      ? `/page/${page}/?s=${encodeURIComponent(query)}`
-      : `/?s=${encodeURIComponent(query)}`;
+      ? `/s?q=${encodeURIComponent(query)}&page=${page}`
+      : `/s?q=${encodeURIComponent(query)}`;
     const { html, baseUrl } = await fetchPage(path);
     const results = scrapeMediaList(html);
     const pagination = scrapePagination(html);

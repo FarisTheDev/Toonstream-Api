@@ -113,7 +113,7 @@ export default async function handler(request) {
   const section = searchParams.get('section');
   const query = searchParams.get('s') || '';
   try {
-    const path = query ? `/?s=${encodeURIComponent(query)}` : '/home';
+    const path = query ? `/s?q=${encodeURIComponent(query)}` : '/home';
     const { html } = await fetchPage(path);
     const data = parseHTML(html);
     if (section) {
