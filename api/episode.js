@@ -2,51 +2,246 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage, fetchUrl, getBaseUrl } from '../lib/scrape.js';
-import { normalizeImage, json, guardMethod } from '../lib/helper.js';
+import {
+  decodeHtml,
+  extractHtmlElements,
+  extractLinks,
+  normalizeImage,
+  scrapeMediaList,
+  json,
+  guardMethod,
+} from '../lib/helper.js';
 
-function scrapeEpisodeInfo(html) {
-  const catBlock  = html.match(/<span[^>]*class="[^"]*genres[^"]*"[^>]*>(.*?)<\/span>/s)?.[1] ?? '';
-  const castBlock = html.match(/<ul[^>]*class="[^"]*cast-lst[^"]*"[^>]*>[\s\S]*?<p[^>]*>(.*?)<\/p>/s)?.[1] ?? '';
+const LANGUAGES = [
+  ['English', /\b(?:english|eng)\b/i],
+  ['Hindi', /\bhindi\b/i],
+  ['Japanese', /\b(?:japanese|jap)\b/i],
+  ['Spanish', /\bspanish\b/i],
+  ['French', /\bfrench\b/i],
+  ['German', /\bgerman\b/i],
+  ['Korean', /\bkorean\b/i],
+  ['Tamil', /\btamil\b/i],
+  ['Telugu', /\btelugu\b/i],
+  ['Portuguese', /\bportuguese\b/i],
+  ['Chinese', /\bchinese\b/i],
+  ['Kannada', /\bkannada\b/i],
+  ['Malayalam', /\b(?:malayalam|malyalam)\b/i],
+  ['Bengali', /\bbengali\b/i],
+];
+
+function cleanText(value = '') {
+  return decodeHtml(String(value)
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+  ).replace(/[\u00a0\s]+/g, ' ').trim();
+}
+
+function hasClass(element, pattern) {
+  return pattern.test(`${element.attrs?.class || ''} ${element.attrs?.id || ''}`);
+}
+
+function firstImage(html) {
+  const image = extractHtmlElements(html, 'img').find(node => {
+    const src = node.attrs['data-lazy-src'] || node.attrs['data-src'] || node.attrs['data-original'] || node.attrs.src;
+    return src && !/^data:image\//i.test(src);
+  });
+  if (!image) return { src: null, alt: '' };
   return {
-    title:       html.match(/<h1[^>]*class="[^"]*entry-title[^"]*"[^>]*>(.*?)<\/h1>/)?.[1]?.trim() ?? '',
-    image:       normalizeImage(html.match(/<div[^>]*class="[^"]*post-thumbnail[^"]*"[^>]*>[\s\S]*?<img[^>]+src="([^"]+)"/)?.[1]),
-    description: html.match(/<div[^>]*class="[^"]*description[^"]*"[^>]*>(.*?)<\/div>/s)?.[1]?.trim() ?? '',
-    duration:    html.match(/<span[^>]*class="[^"]*duration[^"]*"[^>]*>(\d+)\s*min<\/span>/)?.[1] ?? '',
-    year:        html.match(/<span[^>]*class="[^"]*year[^"]*"[^>]*>(\d{4})<\/span>/)?.[1] ?? '',
-    rating:      html.match(/<span[^>]*class="[^"]*vote[^"]*"[^>]*>[\s\S]*?<span[^>]*class="[^"]*num[^"]*"[^>]*>([\d.]+)<\/span>/)?.[1] ?? '',
-    categories:  [...catBlock.matchAll(/<a[^>]+href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(m => ({ name: m[2].trim(), url: m[1] })),
-    cast:        [...castBlock.matchAll(/<a[^>]+href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(m => ({ name: m[2].trim(), url: m[1] })),
+    src: image.attrs['data-lazy-src'] || image.attrs['data-src'] || image.attrs['data-original'] || image.attrs.src,
+    alt: image.attrs.alt || image.attrs.title || '',
   };
 }
 
-function scrapeNavigation(html) {
-  const block = html.match(/<div[^>]*class="[^"]*epsdsnv[^"]*"[^>]*>(.*?)<\/div>/s)?.[1] ?? '';
+function linkedTerms(html, kind) {
+  const classPattern = kind === 'categories'
+    ? /(?:^|\s)(?:genres?|categories?|category-list|terms)(?:\s|$)/i
+    : kind === 'tags'
+      ? /(?:^|\s)(?:tags?|tag-list)(?:\s|$)/i
+      : /(?:^|\s)(?:cast|cast-lst|loadactor|actors?)(?:\s|$)/i;
+  const candidates = extractHtmlElements(html, ['span', 'div', 'ul', 'li', 'p'])
+    .filter(element => hasClass(element, classPattern))
+    .map(element => ({ element, links: extractLinks(element.innerHtml).filter(link => link.title) }))
+    .filter(candidate => candidate.links.length)
+    .sort((left, right) => left.element.html.length - right.element.html.length);
+  const links = candidates[0]?.links || [];
+  const unique = new Set();
+  return links.filter(link => {
+    if (unique.has(link.href)) return false;
+    unique.add(link.href);
+    return true;
+  }).map(link => ({ name: cleanText(link.title), url: link.href }));
+}
+
+function scrapeEpisodeInfo(html, slug = '') {
+  const titleHeading = extractHtmlElements(html, ['h1', 'h2'])
+    .find(node => /(?:^|\s)entry-title(?:\s|$)/i.test(node.attrs.class || ''));
+  const documentTitle = extractHtmlElements(html, 'title')[0]?.text || '';
+  const title = cleanText(titleHeading?.text || documentTitle)
+    .replace(/\s*[|–—-]\s*(?:tooniboy|toonstream).*$/i, '')
+    .trim() || cleanText(slug.replace(/-\d{1,2}x\d{1,3}$/i, '').replace(/-/g, ' '));
+
+  const thumbnailBlock = html.match(/<div\b[^>]*class=["'][^"']*post-thumbnail[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || '';
+  const thumbnail = firstImage(thumbnailBlock || html);
+  const descriptionElement = extractHtmlElements(html, ['div', 'p'])
+    .find(node => hasClass(node, /(?:^|\s)(?:description|entry-content|summary)(?:\s|$)/i));
+  const description = cleanText(
+    html.match(/<div\b[^>]*class=["'][^"']*description[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] ||
+    descriptionElement?.innerHtml || ''
+  );
+  const categoryBlock = html.match(/<(?:span|div)\b[^>]*class=["'][^"']*genres[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)\s*>/i)?.[1] || '';
+  const castBlock = html.match(/<(?:ul|div|p)\b[^>]*class=["'][^"']*(?:cast-lst|loadactor|cast)[^"']*["'][^>]*>([\s\S]*?)<\/(?:ul|div|p)\s*>/i)?.[1] || '';
+  const categories = linkedTerms(html, 'categories').length
+    ? linkedTerms(html, 'categories')
+    : extractLinks(categoryBlock).filter(link => link.title).map(link => ({ name: cleanText(link.title), url: link.href }));
+  const cast = linkedTerms(html, 'cast').length
+    ? linkedTerms(html, 'cast')
+    : extractLinks(castBlock).filter(link => link.title).map(link => ({ name: cleanText(link.title), url: link.href }));
+
+  const ratingElement = extractHtmlElements(html, ['span', 'div'])
+    .find(node => hasClass(node, /(?:^|\s)(?:vote|rating|score)(?:\s|$)/i));
+  const ratingText = ratingElement?.text || cleanText(html);
+  const rating = ratingText.match(/(?:TMDB|IMDb)\s*([\d]+(?:\.\d+)?)/i)?.[1] ||
+    ratingText.match(/([\d]+(?:\.\d+)?)\s*(?:TMDB|IMDb)/i)?.[1] || '';
+  const seasonEpisode = title.match(/\b(\d{1,2})\s*x\s*(\d{1,3})\b/i);
+  const seriesTitle = title.replace(/\s*\d{1,2}\s*x\s*\d{1,3}\s*$/i, '').trim() ||
+    cleanText(slug.replace(/-\d{1,2}x\d{1,3}$/i, '').replace(/-/g, ' '));
+
   return {
-    previousEpisode: block.match(/<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?<span[^>]*>[\s\S]*?Previous/)?.[1] ?? null,
-    nextEpisode:     block.match(/<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?<span[^>]*>[\s\S]*?Next/)?.[1] ?? null,
-    seriesPage:      block.match(/<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?Seasons/)?.[1] ?? null,
+    title,
+    seriesTitle,
+    image: normalizeImage(thumbnail.src),
+    imageAlt: thumbnail.alt,
+    description,
+    duration: html.match(/<span\b[^>]*class=["'][^"']*duration[^"']*["'][^>]*>(\d+)\s*min/i)?.[1] || '',
+    year: html.match(/<span\b[^>]*class=["'][^"']*year[^"']*["'][^>]*>(\d{4})<\/span>/i)?.[1] ||
+      html.match(/\b(?:release\s+year|year)\s*:?\s*(\d{4})\b/i)?.[1] || '',
+    rating,
+    categories,
+    cast,
+    episodeSeason: seasonEpisode ? Number(seasonEpisode[1]) : null,
+    episodeIndex: seasonEpisode ? Number(seasonEpisode[2]) : null,
   };
+}
+
+function scrapeNavigation(html, episodes = [], slug = '') {
+  const block = html.match(/<div\b[^>]*class=["'][^"']*epsdsnv[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || '';
+  const links = extractLinks(block);
+  let previousEpisode = links.find(link => /previous/i.test(link.title))?.href || null;
+  let nextEpisode = links.find(link => /next/i.test(link.title))?.href || null;
+  let seriesPage = links.find(link => /\/series\//i.test(link.href))?.href || null;
+
+  const current = episodes.findIndex(item => item.url.includes(slug));
+  if (current >= 0) {
+    previousEpisode ||= episodes[current - 1]?.url || null;
+    nextEpisode ||= episodes[current + 1]?.url || null;
+  }
+  if (!seriesPage) {
+    seriesPage = extractLinks(html).find(link => /\/series\//i.test(link.href) &&
+      cleanText(link.title).toLowerCase() === cleanText(episodes[0]?.seriesTitle || '').toLowerCase())?.href || null;
+  }
+  return { previousEpisode, nextEpisode, seriesPage };
 }
 
 function scrapeSeasons(html) {
-  return [...html.matchAll(
-    /<li[^>]*class="[^"]*sel-temp[^"]*"[^>]*><a[^>]+data-post="([^"]+)"[^>]+data-season="([^"]+)"[^>]*>(.*?)<\/a>/g
-  )].map(m => ({ name: m[3].trim(), seasonNumber: parseInt(m[2]), dataPost: m[1], dataSeason: m[2] }));
+  const seasonElements = extractHtmlElements(html, ['a', 'button', 'option', 'li']);
+  const seasons = new Map();
+  for (const element of seasonElements) {
+    const className = `${element.attrs.class || ''} ${element.attrs.id || ''}`;
+    const label = cleanText(element.text);
+    const explicitNumber = element.attrs['data-season'] || element.attrs['data-season-number'];
+    const labelMatch = label.match(/^season\s*(\d+)\b/i) ||
+      (element.tag !== 'li' && label.match(/\bseason\s*(\d+)\b/i));
+    const number = Number(explicitNumber || labelMatch?.[1]);
+    if (!Number.isInteger(number) || number < 1) continue;
+    if (element.tag === 'li' && !explicitNumber && !/season|sel-temp/i.test(className) && !/^season\s*\d+$/i.test(label)) continue;
+    if (!explicitNumber && element.tag !== 'li' && !labelMatch) continue;
+    if (!seasons.has(number)) {
+      seasons.set(number, {
+        name: labelMatch ? `Season ${number}` : `Season ${number}`,
+        seasonNumber: number,
+        dataPost: element.attrs['data-post'] || '',
+        dataSeason: String(number),
+      });
+    }
+  }
+  return [...seasons.values()].sort((left, right) => left.seasonNumber - right.seasonNumber);
 }
 
 function scrapeEpisodes(html) {
-  const block = html.match(/<ul[^>]*id="episode_by_temp"[^>]*>(.*?)<\/ul>/s)?.[1];
-  if (!block) return [];
-  return [...block.matchAll(/<li[^>]*>\s*<article[^>]*>([\s\S]*?)<\/article>\s*<\/li>/g)].map(item => {
-    const c = item[1];
+  const candidates = extractHtmlElements(html, 'li')
+    .filter(item => /\/episode\//i.test(item.html) && /<img\b/i.test(item.html));
+  const uniqueByUrl = new Map();
+  for (const item of candidates) {
+    const link = extractLinks(item.html).find(candidate => /\/episode\//i.test(candidate.href));
+    if (!link) continue;
+    const prior = uniqueByUrl.get(link.href);
+    if (!prior || item.html.length < prior.element.html.length)
+      uniqueByUrl.set(link.href, { element: item, link });
+  }
+
+  return [...uniqueByUrl.values()].sort((left, right) => left.element.start - right.element.start).map(({ element, link }) => {
+    const image = firstImage(element.html);
+    const text = cleanText(element.text);
+    const numberMatch = text.match(/\b(\d{1,2})\s*x\s*(\d{1,3})\b/i) ||
+      link.href.match(/\b(\d{1,2})x(\d{1,3})(?:\/|$)/i);
+    const episodeNumber = numberMatch ? `${numberMatch[1]}x${numberMatch[2]}` : '';
+    const heading = element.html.match(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]\s*>/i)?.[1] || '';
+    const headingText = cleanText(heading);
+    const title = headingText || (episodeNumber ? `Episode ${numberMatch[2]}` : '');
+    const timeElement = extractHtmlElements(element.html, ['time', 'span'])
+      .find(node => node.tag === 'time' || hasClass(node, /(?:^|\s)time(?:\s|$)/i));
     return {
-      episodeNumber: c.match(/<span[^>]*class="[^"]*num-epi[^"]*"[^>]*>(.*?)<\/span>/)?.[1]?.trim() ?? '',
-      title:         c.match(/<h2[^>]*class="[^"]*entry-title[^"]*"[^>]*>(.*?)<\/h2>/)?.[1]?.trim() ?? '',
-      image:         normalizeImage(c.match(/<img[^>]+src="([^"]+)"/)?.[1]),
-      time:          c.match(/<span[^>]*class="[^"]*time[^"]*"[^>]*>(.*?)<\/span>/)?.[1]?.trim() ?? '',
-      url:           c.match(/<a[^>]+href="([^"]+)"[^>]*class="lnk-blk"/)?.[1] ?? '',
+      seasonNumber: numberMatch ? Number(numberMatch[1]) : null,
+      episodeNumber,
+      title,
+      image: normalizeImage(image.src),
+      time: timeElement?.text || '',
+      url: link.href,
     };
   });
+}
+
+function detectedLanguages(text) {
+  return LANGUAGES.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+}
+
+function scrapeDownloadServers(html) {
+  const links = extractHtmlElements(html, 'a', { includeAncestors: true })
+    .filter(element => /^download$/i.test(cleanText(element.text)) && element.attrs.href);
+  const servers = [];
+  const seen = new Set();
+  for (const link of links) {
+    const containers = link.ancestors.filter(ancestor =>
+      ['li', 'div', 'article', 'tr', 'section'].includes(ancestor.tag) &&
+      (ancestor.text.match(/\bdownload\b/gi) || []).length === 1 &&
+      ancestor.text.length < 500
+    );
+    const context = containers.find(ancestor => ancestor.text.length > link.text.length) || containers[0];
+    const label = cleanText(context?.text || link.text).replace(/\bdownload\b/gi, ' ').trim();
+    const displayMatch = label.match(/(?:server|sever)?\s*#?\s*(\d{1,3})\b/i);
+    const displayNumber = displayMatch ? Number(displayMatch[1]) : servers.length + 1;
+    const nameWords = label.match(/[A-Za-z][A-Za-z0-9._'’+-]*/g) || [];
+    const ignoredWord = /^(?:server|sever|download|hindi|english|eng|japanese|jap|spanish|french|german|korean|tamil|telugu|portuguese|chinese|kannada|malayalam|malyalam|bengali|multi|audio|sub|dub|2160p|1080p|720p|480p|360p|4k|8k|sd|hd|fhd|uhd)$/i;
+    const name = nameWords.find(word => !ignoredWord.test(word) && !/^\d+$/.test(word)) || '';
+    const quality = label.match(/\b(2160p|1080p|720p|480p|360p|4k|8k|uhd|fhd|hd|sd)\b/i)?.[1] || '';
+    const languages = detectedLanguages(label);
+    if (seen.has(link.attrs.href)) continue;
+    seen.add(link.attrs.href);
+    servers.push({
+      serverNumber: displayNumber,
+      displayNumber,
+      name,
+      targetId: context?.attrs.id || null,
+      isActive: /(?:^|\s)(?:on|active)(?:\s|$)/i.test(context?.attrs.class || ''),
+      language: languages.join(', '),
+      languages,
+      quality,
+      originalSrc: link.attrs.href,
+      src: link.attrs.href,
+    });
+  }
+  return servers;
 }
 
 async function fetchEmbedUrl(originalUrl) {
@@ -56,33 +251,106 @@ async function fetchEmbedUrl(originalUrl) {
       `${new URL(base).origin}/api/embed?url=${encodeURIComponent(originalUrl)}&json=1`
     );
     if (!res.ok) return null;
-    const d = res.json();
-    return d?.result?.iframe_src || d?.result?.redirect_target || null;
-  } catch { return null; }
+    const data = res.json();
+    return data?.result?.iframe_src || data?.result?.redirect_target || null;
+  } catch {
+    return null;
+  }
+}
+
+async function scrapeIframeServers(html) {
+  const iframes = extractHtmlElements(html, 'iframe', { includeAncestors: true });
+  const iframeMap = new Map();
+  for (const iframe of iframes) {
+    const option = iframe.ancestors.find(ancestor => /options-(\d+)/i.test(ancestor.attrs.id || ''));
+    const id = option?.attrs.id?.match(/options-(\d+)/i)?.[1];
+    const src = iframe.attrs.src || iframe.attrs['data-src'] || iframe.attrs['data-lazy-src'];
+    if (id && src) iframeMap.set(id, src);
+  }
+
+  const serverBlock = html.match(/<ul\b[^>]*class=["'][^"']*aa-tbs\s+aa-tbs-video[^"']*["'][^>]*>([\s\S]*?)<\/ul>/i)?.[1] || '';
+  const anchors = extractHtmlElements(serverBlock, 'a');
+  const serverData = anchors.flatMap(anchor => {
+    const targetId = anchor.attrs.href?.match(/#(options-\d+)/i)?.[1];
+    if (!targetId) return [];
+    const text = cleanText(anchor.text);
+    const number = text.match(/(?:server|sever)\s*(\d+)/i)?.[1] || targetId.match(/options-(\d+)/i)?.[1];
+    const name = text.replace(/(?:server|sever)\s*\d+/i, '').trim();
+    const key = targetId.match(/options-(\d+)/i)?.[1];
+    return [{
+      serverNumber: Number(key) || 0,
+      displayNumber: Number(number) || 0,
+      name,
+      targetId,
+      isActive: /(?:^|\s)(?:on|active)(?:\s|$)/i.test(anchor.attrs.class || ''),
+      originalSrc: iframeMap.get(key) || '',
+    }];
+  });
+  const srcs = await Promise.all(serverData.map(server =>
+    server.originalSrc ? fetchEmbedUrl(server.originalSrc) : Promise.resolve(null)
+  ));
+  return serverData.map((server, index) => ({
+    ...server,
+    src: srcs[index] || server.originalSrc,
+  }));
 }
 
 async function scrapeServers(html) {
-  const iframeMap = {};
-  for (const m of html.matchAll(/<div[^>]*id="options-(\d+)"[^>]*>[\s\S]*?<iframe[^>]+(?:src|data-src)="([^"]+)"/g))
-    iframeMap[m[1]] = m[2];
+  const iframeServers = await scrapeIframeServers(html);
+  return iframeServers.length ? iframeServers : scrapeDownloadServers(html);
+}
 
-  const serverBlock = html.match(/<ul[^>]*class="[^"]*aa-tbs aa-tbs-video[^"]*"[^>]*>(.*?)<\/ul>/s)?.[1] ?? '';
-  const serverData = [...serverBlock.matchAll(
-    /<a[^>]+class="[^"]*btn([^"]*)"[^>]+href="#(options-\d+)"[^>]*>[\s\S]*?Sever\s*<span>(\d+)<\/span>[\s\S]*?<span[^>]*class="[^"]*server[^"]*"[^>]*>([\s\S]*?)<\/span>/g
-  )].map(s => {
-    const n = s[2].match(/options-(\d+)/);
-    return {
-      serverNumber:  n ? parseInt(n[1]) : 0,
-      displayNumber: parseInt(s[3]),
-      name:          s[4].replace(/-Multi Audio|-Hindi-Eng-Jap|-Hindi-Eng/g, '').trim(),
-      targetId:      s[2],
-      isActive:      s[1].includes('on'),
-      originalSrc:   iframeMap[n?.[1]] ?? '',
-    };
-  });
+function scrapeSeriesTerms(html, kind) {
+  return linkedTerms(html, kind);
+}
 
-  const srcs = await Promise.all(serverData.map(s => s.originalSrc ? fetchEmbedUrl(s.originalSrc) : Promise.resolve(null)));
-  return serverData.map((s, i) => ({ ...s, src: srcs[i] || s.originalSrc }));
+function parseSeriesMetadata(html) {
+  const categories = scrapeSeriesTerms(html, 'categories');
+  const cast = scrapeSeriesTerms(html, 'cast');
+  const tags = scrapeSeriesTerms(html, 'tags');
+  const seasons = scrapeSeasons(html);
+  const text = cleanText(html);
+  const rating = text.match(/(?:TMDB|IMDb)\s*([\d]+(?:\.\d+)?)/i)?.[1] ||
+    text.match(/([\d]+(?:\.\d+)?)\s*(?:TMDB|IMDb)/i)?.[1] || '';
+  const year = html.match(/<span\b[^>]*class=["'][^"']*year[^"']*["'][^>]*>(\d{4})<\/span>/i)?.[1] || '';
+  return { categories, cast, tags, seasons, rating, year };
+}
+
+function normalizedTitle(value = '') {
+  return cleanText(value).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function seriesSlugFromUrl(url = '') {
+  const match = decodeHtml(url).match(/\/series\/([^/?#]+)\/?(?:[?#]|$)/i);
+  return match?.[1] || '';
+}
+
+async function fetchRelatedSeriesMetadata(html, seriesTitle) {
+  if (!seriesTitle) return null;
+  try {
+    const wanted = normalizedTitle(seriesTitle);
+    const directLinks = extractLinks(html).filter(link => /\/series\//i.test(link.href));
+    let candidate = directLinks.find(link => normalizedTitle(link.title) === wanted);
+
+    if (!candidate) {
+      const searchPath = `/s?q=${encodeURIComponent(seriesTitle)}`;
+      const searchPage = await fetchPage(searchPath);
+      const results = scrapeMediaList(searchPage.html);
+      candidate = results.find(item =>
+        item.contentType === 'series' && normalizedTitle(item.title) === wanted
+      ) || results.find(item =>
+        item.contentType === 'series' && normalizedTitle(item.title).startsWith(wanted)
+      );
+      if (candidate?.url) candidate = { href: candidate.url, title: candidate.title };
+    }
+
+    const slug = seriesSlugFromUrl(candidate?.href || '');
+    if (!slug) return null;
+    const { html: seriesHtml } = await fetchPage(`/series/${slug}/`);
+    return { slug, url: `/series/${slug}/`, ...parseSeriesMetadata(seriesHtml) };
+  } catch {
+    return null;
+  }
 }
 
 export default async function handler(request) {
@@ -94,37 +362,75 @@ export default async function handler(request) {
     if (!slug) return json({ success: false, error: 'Parameter "slug" is required.' }, 400);
 
     const { html, baseUrl } = await fetchPage(`/episode/${slug}/`);
+    const episodeInfo = scrapeEpisodeInfo(html, slug);
+    const seasons = scrapeSeasons(html);
+    const episodes = scrapeEpisodes(html);
+    const servers = await scrapeServers(html);
+    const needsSeriesMetadata = !episodeInfo.categories.length || !episodeInfo.cast.length || !seasons.length;
+    const seriesMetadata = needsSeriesMetadata
+      ? await fetchRelatedSeriesMetadata(html, episodeInfo.seriesTitle)
+      : null;
 
-    const episodeInfo = scrapeEpisodeInfo(html);
-    const navigation  = scrapeNavigation(html);
-    const seasons     = scrapeSeasons(html);
-    const episodes    = scrapeEpisodes(html);
-    const servers     = await scrapeServers(html);
+    if (seriesMetadata) {
+      if (!episodeInfo.categories.length) episodeInfo.categories = seriesMetadata.categories;
+      if (!episodeInfo.cast.length) episodeInfo.cast = seriesMetadata.cast;
+      if (!episodeInfo.rating) episodeInfo.rating = seriesMetadata.rating;
+      if (!episodeInfo.year) episodeInfo.year = seriesMetadata.year;
+    }
 
-    const langKeywords = ['English','Hindi','Japanese','Spanish','French','German','Korean','Tamil','Portuguese','Chinese'];
-    const languages = episodeInfo.categories
-      .filter(c => langKeywords.some(l => c.name.toLowerCase() === l.toLowerCase()))
-      .map(c => c.name);
+    const finalSeasons = seasons.length ? seasons : (seriesMetadata?.seasons || []);
+    const categories = episodeInfo.categories;
+    const categoryLanguages = categories
+      .map(category => category.name)
+      .filter(name => LANGUAGES.some(([language]) => language.toLowerCase() === name.toLowerCase()));
+    const serverLanguages = servers.flatMap(server => server.languages || []);
+    const languages = [...new Set([...categoryLanguages, ...serverLanguages])];
+    const navigation = scrapeNavigation(html, episodes, slug);
+    if (seriesMetadata?.url) navigation.seriesPage = seriesMetadata.url;
 
     return json({
       success: true,
       data: {
-        baseUrl, episodeUrl: `${baseUrl}/episode/${slug}/`,
-        episodeSlug: slug, pageType: 'episode',
+        baseUrl,
+        episodeUrl: `${baseUrl}/episode/${slug}/`,
+        episodeSlug: slug,
+        pageType: 'episode',
         scrapedAt: new Date().toISOString(),
-        ...episodeInfo, languages, navigation, seasons, episodes, servers,
+        title: episodeInfo.title,
+        image: episodeInfo.image,
+        imageAlt: episodeInfo.imageAlt,
+        description: episodeInfo.description,
+        duration: episodeInfo.duration,
+        year: episodeInfo.year,
+        rating: episodeInfo.rating,
+        categories,
+        cast: episodeInfo.cast,
+        languages,
+        navigation,
+        seasons: finalSeasons,
+        episodes,
+        servers,
+        ...(seriesMetadata?.slug ? { seriesSlug: seriesMetadata.slug } : {}),
       },
       stats: {
         totalServersAvailable: servers.length,
-        serversReturned:       servers.length,
-        castCount:             episodeInfo.cast.length,
-        categoriesCount:       episodeInfo.categories.length,
-        languagesCount:        languages.length,
-        seasonsCount:          seasons.length,
-        episodesCount:         episodes.length,
+        serversReturned: servers.length,
+        castCount: episodeInfo.cast.length,
+        categoriesCount: categories.length,
+        languagesCount: languages.length,
+        seasonsCount: finalSeasons.length,
+        episodesCount: episodes.length,
       },
     });
   } catch (err) {
     return json({ success: false, error: err.message }, 500);
   }
 }
+
+export {
+  scrapeEpisodeInfo,
+  scrapeEpisodes,
+  scrapeSeasons,
+  scrapeDownloadServers,
+  parseSeriesMetadata,
+};
