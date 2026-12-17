@@ -2,7 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { fetchUrl } from '../lib/scrape.js';
-import { normalizeImage, scrapePagination, json, guardMethod } from '../lib/helper.js';
+import { scrapeMediaList, scrapePagination, json, guardMethod } from '../lib/helper.js';
 
 export default async function handler(request) {
   const guard = guardMethod(request);
@@ -15,24 +15,17 @@ export default async function handler(request) {
 
     const res = await fetchUrl(url);
     if (!res.ok) return json({ success: false, error: `Failed to fetch page: ${res.status}` }, res.status);
-
     const html = res.text();
 
-    // Derive category name from URL
-    const parts       = url.split('/').filter(Boolean);
-    const category    = parts[parts.length - 1] || 'movies';
-    const categoryName = category.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-
-    const results = [];
-    for (const m of html.matchAll(/<li[^>]*class="[^"]*post-\d+[^"]*"[^>]*>([\s\S]*?)<\/li>/g)) {
-      const item    = m[1];
-      const title   = item.match(/<h2[^>]*class="entry-title"[^>]*>([^<]+)<\/h2>/)?.[1]?.trim() ?? '';
-      const itemUrl = item.match(/<a[^>]*href="([^"]+)"[^>]*class="lnk-blk"/)?.[1] ?? '';
-      const poster  = normalizeImage(item.match(/<img[^>]*src="([^"]+)"/)?.[1] ?? '');
-      const id      = itemUrl.split('/').filter(Boolean).pop() ?? '';
-      if (title && itemUrl && id) results.push({ id, title, url: itemUrl, poster });
-    }
-
+    const parts = url.split('/').filter(Boolean);
+    const category = parts[parts.length - 1] || 'movies';
+    const categoryName = category.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+    const results = scrapeMediaList(html).map(item => ({
+      id: item.id.replace(/^post-/, '') || item.url.split('/').filter(Boolean).pop() || '',
+      title: item.title,
+      url: item.url,
+      poster: item.image,
+    })).filter(item => item.title && item.url && item.id);
     const pagination = scrapePagination(html);
 
     return json({
@@ -42,7 +35,7 @@ export default async function handler(request) {
       results,
       pagination: {
         currentPage: pagination.currentPage,
-        totalPages:  pagination.totalPages,
+        totalPages: pagination.totalPages,
         hasNextPage: pagination.hasNextPage,
         hasPrevPage: pagination.hasPrevPage,
       },

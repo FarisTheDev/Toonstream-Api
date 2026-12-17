@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import moviesPageHandler from '../api/movies_page.js';
 import categoryHandler from '../api/category.js';
+import singleMoviesHandler from '../api/s_movies.js';
 
 const upstreamHtml = `<html><body>
   <section class="listing"><h1>Movies</h1><ul class="catalog-items">
@@ -47,5 +48,17 @@ test('category endpoint parses cards from the current listing structure', async 
     assert.equal(body.success, true);
     assert.equal(body.total_items, 1);
     assert.equal(body.items[0].url, '/movies/forgotten-island');
+  });
+});
+
+test('s_movies endpoint uses the shared flexible media-card parser', async () => {
+  await withMockedFetch(async getRequestedUrl => {
+    const url = encodeURIComponent('https://tooniboy.xyz/category/movies/');
+    const response = await singleMoviesHandler(new Request(`https://api.example/api/s_movies?url=${url}`));
+    const body = await response.json();
+    assert.equal(getRequestedUrl(), 'https://tooniboy.xyz/category/movies/');
+    assert.equal(body.results.length, 1);
+    assert.equal(body.results[0].title, 'Forgotten Island');
+    assert.match(body.results[0].poster, /island\.jpg$/);
   });
 });
