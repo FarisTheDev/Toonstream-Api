@@ -6,4 +6,4 @@
  */
 
 // The site you want to scrape (no trailing slash)
-export const BASE_URL = 'https://toonstream.us';
+export const BASE_URL = 'https://tooniboy.xyz';
