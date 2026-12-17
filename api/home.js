@@ -2,113 +2,132 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
-import { normalizeImage, extractMetadata, scrapePostList, scrapePagination, json, guardMethod } from '../lib/helper.js';
+import {
+  normalizeImage,
+  scrapePostList,
+  scrapeNamedMediaList,
+  extractLinks,
+  json,
+  guardMethod,
+} from '../lib/helper.js';
 
 /* ── Featured shows (logo strip) ─────────────────────────────────── */
 function scrapeFeaturedShows(html) {
   const featured = [];
-  for (const m of html.matchAll(
-    /<div[^>]*class="[^"]*gs_logo_single--wrapper[^"]*"[^>]*>(.*?)<\/div>\s*(?=<div[^>]*class="[^"]*gs_logo_single--wrapper|<\/div>)/gs
-  )) {
-    const c = m[1];
-    const img  = c.match(/<img[^>]+src="([^"]+)"[^>]*(?:title|alt)="([^"]+)"/);
-    const link = c.match(/<a[^>]+href="([^"]+)"/);
-    const src  = c.match(/srcset="([^"]+)"/);
-    if (img || link) {
+  const wrapperRe = /<div\b[^>]*class=["'][^"']*gs_logo_single--wrapper[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi;
+  for (const match of html.matchAll(wrapperRe)) {
+    const block = match[1];
+    const imageTag = block.match(/<img\b[^>]*>/i)?.[0] ?? '';
+    const imageAttrs = Object.fromEntries(
+      [...imageTag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]
+        .map(item => [item[1].toLowerCase(), item[2] ?? item[3] ?? ''])
+    );
+    const link = [...block.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>/gi)][0]?.[1] ?? '';
+    const title = imageAttrs.title || imageAttrs.alt || '';
+    if (title || link) {
       featured.push({
-        title:     img?.[2] ?? '',
-        image:     normalizeImage(img?.[1]),
-        searchUrl: link?.[1] ?? '',
-        srcset:    src?.[1] ?? null,
+        title,
+        image: normalizeImage(imageAttrs['data-src'] || imageAttrs.src || ''),
+        searchUrl: link,
+        srcset: imageAttrs.srcset || null,
       });
     }
   }
   return featured;
 }
 
-/* ── Latest episodes (widget_list_episodes-8) ─────────────────────── */
+/* ── Latest episodes ─────────────────────────────────────────────── */
 function scrapeLatestEpisodes(html) {
-  const episodes = [];
-  const section = html.match(
-    /<section[^>]*id="widget_list_episodes-8"[^>]*>[\s\S]*?<ul[^>]*class="post-lst[^"]*"[^>]*>([\s\S]*?)<\/ul>/
-  )?.[1];
-  if (!section) return episodes;
-
-  for (const item of section.matchAll(
-    /<li[^>]*>\s*<article[^>]*class="[^"]*episodes[^"]*"[^>]*>([\s\S]*?)<\/article>\s*<\/li>/g
-  )) {
-    const c = item[1];
-    const numEpi = c.match(/<span[^>]*class="[^"]*num-epi[^"]*"[^>]*>(.*?)<\/span>/)?.[1]?.trim() ?? '';
-    const epNum  = numEpi.match(/(\d+)x(\d+)/);
-    episodes.push({
-      title:         c.match(/<h2[^>]*class="[^"]*entry-title[^"]*"[^>]*>(.*?)<\/h2>/)?.[1]?.replace(/<[^>]+>/g, '').trim() ?? '',
-      episodeNumber: epNum ? { season: +epNum[1], episode: +epNum[2], full: numEpi } : { full: numEpi },
-      image:         normalizeImage(c.match(/<img[^>]+src="([^"]+)"/)?.[1]),
-      imageAlt:      c.match(/<img[^>]+alt="([^"]+)"/)?.[1] ?? '',
-      url:           c.match(/<a[^>]+href="([^"]+)"[^>]*class="lnk-blk"/)?.[1] ?? '',
-      timeAgo:       c.match(/<span[^>]*class="[^"]*time[^"]*"[^>]*>(.*?)<\/span>/)?.[1]?.trim() ?? '',
-    });
-  }
-  return episodes;
+  const cards = scrapeNamedMediaList(html, /latest\s+episodes?/i);
+  return cards.map(card => {
+    const episodeSource = `${card.imageAlt} ${card.title}`;
+    const episodeMatch = episodeSource.match(/(?:^|\s)(\d{1,2})\s*x\s*(\d{1,3})\b/i) ||
+      episodeSource.match(/\bS(?:eason)?\s*(\d+)\s*[|·,:-]?\s*E(?:pisode)?\s*(\d+)\b/i);
+    const full = episodeMatch ? `${episodeMatch[1]}x${episodeMatch[2]}` : '';
+    const titleSource = /^(?:S(?:eason)?\s*\d+|E(?:pisode)?\s*\d+)/i.test(card.title)
+      ? card.imageAlt
+      : (card.title || card.imageAlt);
+    const title = titleSource.replace(/\s*\d{1,2}\s*x\s*\d{1,3}\s*$/i, '').trim() || titleSource;
+    return {
+      title: title || card.title,
+      episodeNumber: episodeMatch
+        ? { season: Number(episodeMatch[1]), episode: Number(episodeMatch[2]), full }
+        : { full: '' },
+      image: card.image,
+      imageAlt: card.imageAlt,
+      url: card.url,
+      timeAgo: '',
+    };
+  });
 }
 
-/* ── Weekly schedule ───────────────────────────────────────────────── */
+/* ── Weekly schedule ──────────────────────────────────────────────── */
 function scrapeSchedule(html) {
-  const days = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
-  const schedule = {};
-  for (const day of days) {
-    const dayRe = new RegExp(
-      `<div[^>]*class="[^"]*custom-tab-pane[^"]*"[^>]*id="${day}"[^>]*>([\\s\\S]*?)<\\/div>\\s*(?=<div[^>]*class="[^"]*custom-tab-pane|<\\/div>\\s*<\\/div>)`, 's'
-    );
-    const block = html.match(dayRe)?.[1] ?? '';
-    const items = [];
-    for (const m of block.matchAll(
-      /<li[^>]*class="[^"]*custom-schedule-item[^"]*"[^>]*>[\s\S]*?<span[^>]*class="[^"]*schedule-time[^"]*"[^>]*>(.*?)<\/span>[\s\S]*?<p[^>]*class="[^"]*schedule-description[^"]*"[^>]*>(.*?)<\/p>/g
-    )) {
-      items.push({ time: m[1].trim(), show: m[2].trim() });
+  const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+  const schedule = Object.fromEntries(days.map(day => [day, []]));
+
+  // Legacy widget markup. The current /home page may not publish a schedule;
+  // in that case the stable weekday keys are retained with empty arrays.
+  const paneRe = /<(?:div|section)\b(?=[^>]*\bclass=["'][^"']*custom-tab-pane)[^>]*\bid=["'](\w+)["'][^>]*>([\s\S]*?)(?=<(?:div|section)\b[^>]*class=["'][^"']*custom-tab-pane|<\/div>\s*<\/div>)/gi;
+  for (const match of html.matchAll(paneRe)) {
+    const day = match[1].toLowerCase();
+    if (!days.includes(day)) continue;
+    const itemRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+    for (const item of match[2].matchAll(itemRe)) {
+      const time = item[1].match(/class=["'][^"']*schedule-time[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i)?.[1];
+      const show = item[1].match(/class=["'][^"']*schedule-description[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i)?.[1];
+      if (time && show) schedule[day].push({ time: time.replace(/<[^>]+>/g, '').trim(), show: show.replace(/<[^>]+>/g, '').trim() });
     }
-    schedule[day] = items;
   }
   return schedule;
 }
 
-/* ── Alphabet nav ──────────────────────────────────────────────────── */
+/* ── Alphabet nav ─────────────────────────────────────────────────── */
 function scrapeAlphabetNav(html) {
-  const block = html.match(/<ul[^>]*class="[^"]*az-lst[^"]*"[^>]*>([\s\S]*?)<\/ul>/)?.[1];
-  if (!block) return [];
-  return [...block.matchAll(/<a[^>]*class="[^"]*btn([^"]*)"[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)]
-    .map(m => ({ letter: m[3].trim(), url: m[2], active: m[1].includes('on') }));
+  const links = extractLinks(html);
+  return links.flatMap(link => {
+    const match = link.href.match(/\/letter\/([^/?#]+)\/?(?:[?#]|$)/i);
+    if (!match) return [];
+    const token = decodeURIComponent(match[1]);
+    return [{
+      letter: token === '0-9' ? '#' : (link.title || token).trim(),
+      url: link.href,
+      active: /(?:^|\s)(?:on|active)(?:\s|$)/i.test(link.className),
+    }];
+  }).filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index);
 }
 
-/* ── Handler ───────────────────────────────────────────────────────── */
+/* ── Handler ──────────────────────────────────────────────────────── */
 export default async function handler(request) {
   const guard = guardMethod(request);
   if (guard) return guard;
 
   try {
-    // Changed from '/' → '/home'
     const { html, baseUrl } = await fetchPage('/home');
-
+    const namedSeries = scrapeNamedMediaList(html, /latest\s+series/i);
+    const namedMovies = scrapeNamedMediaList(html, /latest\s+movies/i);
     const data = {
       baseUrl,
-      scrapedAt:      new Date().toISOString(),
-      featured:       scrapeFeaturedShows(html),
+      scrapedAt: new Date().toISOString(),
+      featured: scrapeFeaturedShows(html),
       latestEpisodes: scrapeLatestEpisodes(html),
-      latestSeries:   scrapePostList(html, 'widget_list_movies_series-2'),
-      latestMovies:   scrapePostList(html, 'widget_list_movies_series-3'),
-      schedule:       scrapeSchedule(html),
-      alphabetNav:    scrapeAlphabetNav(html),
+      latestSeries: namedSeries.length ? namedSeries : scrapePostList(html, 'widget_list_movies_series-2'),
+      latestMovies: namedMovies.length ? namedMovies : scrapePostList(html, 'widget_list_movies_series-3'),
+      schedule: scrapeSchedule(html),
+      alphabetNav: scrapeAlphabetNav(html),
     };
 
     return json({
       success: true,
       data,
       stats: {
-        featuredCount:       data.featured.length,
+        featuredCount: data.featured.length,
         latestEpisodesCount: data.latestEpisodes.length,
-        latestSeriesCount:   data.latestSeries.length,
-        latestMoviesCount:   data.latestMovies.length,
-        scheduleCount:       Object.keys(data.schedule).length,
+        latestSeriesCount: data.latestSeries.length,
+        latestMoviesCount: data.latestMovies.length,
+        scheduleCount: Object.values(data.schedule).filter(items => items.length > 0).length,
+        scheduleItemsCount: Object.values(data.schedule).reduce((total, items) => total + items.length, 0),
+        alphabetNavCount: data.alphabetNav.length,
       },
     });
   } catch (err) {

@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev":    "vercel dev",
-    "deploy": "vercel"
+    "deploy": "vercel",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18.x"

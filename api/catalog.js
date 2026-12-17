@@ -2,21 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
-import { parseMediaItem, scrapePagination, json, guardMethod } from '../lib/helper.js';
-
-function scrapeContent(html) {
-  const block = html.match(
-    /<div[^>]*id="movies-a"[^>]*>[\s\S]*?<ul[^>]*class="post-lst[^"]*"[^>]*>([\s\S]*?)<\/ul>/
-  )?.[1];
-  if (!block) return [];
-  const results = [];
-  for (const item of block.matchAll(
-    /<li[^>]*id="post-(\d+)"[^>]*class="([^"]*)"[^>]*>\s*<article[^>]*>([\s\S]*?)<\/article>\s*<\/li>/g
-  )) {
-    results.push(parseMediaItem(item[1], item[2], item[3]));
-  }
-  return results;
-}
+import { scrapeMediaList, scrapePagination, json, guardMethod } from '../lib/helper.js';
 
 export default async function handler(request) {
   const guard = guardMethod(request);
@@ -25,25 +11,27 @@ export default async function handler(request) {
   try {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'series';
-    const page = parseInt(searchParams.get('page') || '1');
-
+    const page = Number(searchParams.get('page') || '1');
     if (!['series', 'movies'].includes(type))
       return json({ success: false, error: 'Invalid type. Must be "series" or "movies".' }, 400);
+    if (!Number.isInteger(page) || page < 1)
+      return json({ success: false, error: 'Page must be 1 or greater.' }, 400);
 
-    const path = page > 1 ? `/${type}/page/${page}/` : `/${type}/`;
+    const path = type === 'movies'
+      ? (page > 1 ? `/category/movies/page/${page}/` : '/category/movies/')
+      : (page > 1 ? `/series/page/${page}/` : '/series/');
     const { html, baseUrl } = await fetchPage(path);
-
-    const results    = scrapeContent(html);
+    const results = scrapeMediaList(html);
     const pagination = scrapePagination(html);
 
     return json({
       success: true,
       data: {
         baseUrl,
-        catalogUrl:   baseUrl + path,
-        catalogType:  type,
-        currentPage:  pagination.currentPage,
-        totalPages:   pagination.totalPages,
+        catalogUrl: baseUrl + path,
+        catalogType: type,
+        currentPage: pagination.currentPage,
+        totalPages: pagination.totalPages,
         results,
         pagination: {
           hasNextPage: pagination.hasNextPage,
@@ -51,14 +39,14 @@ export default async function handler(request) {
           nextPageUrl: pagination.nextPageUrl,
           prevPageUrl: pagination.prevPageUrl,
           currentPage: pagination.currentPage,
-          totalPages:  pagination.totalPages,
-          pages:       pagination.pages,
+          totalPages: pagination.totalPages,
+          pages: pagination.pages,
         },
       },
       stats: {
         resultsCount: results.length,
-        seriesCount:  results.filter(r => r.contentType === 'series').length,
-        moviesCount:  results.filter(r => r.contentType === 'movie').length,
+        seriesCount: results.filter(item => item.contentType === 'series').length,
+        moviesCount: results.filter(item => item.contentType === 'movie').length,
       },
     });
   } catch (err) {
