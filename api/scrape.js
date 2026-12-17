@@ -2,139 +2,138 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
+import { extractLinks, scrapeNamedMediaList, json, guardMethod } from '../lib/helper.js';
 
-function parseHTML(html) {
-  const data = { menu: [], footer: [], schedule: {}, randomSeries: [], randomMovies: [] };
+function parseMenu(html) {
+  const data = [];
+  const menuMatch = html.match(/<ul\b[^>]*class=["'][^"']*\bmenu\b[^"']*["'][^>]*>([\s\S]*?)<\/ul>/i);
+  if (!menuMatch) return data;
 
-  // Extract menu items
-  const menuRegex = /<ul class="menu dfxc dv or-1">([\s\S]*?)<\/ul>/;
-  const menuMatch = html.match(menuRegex);
-  if (menuMatch) {
-    const menuItemRegex = /<li[^>]*id="menu-item-(\d+)"[^>]*>[\s\S]*?<a href="([^"]+)">([^<]+)<\/a>([\s\S]*?)<\/li>/g;
-    let match;
-    while ((match = menuItemRegex.exec(menuMatch[1])) !== null) {
-      const [, id, url, title, content] = match;
-      const item = { id, title, url, children: [] };
-      const submenuRegex = /<ul class="sub-menu">([\s\S]*?)<\/ul>/;
-      const submenuMatch = content.match(submenuRegex);
-      if (submenuMatch) {
-        const subItemRegex = /<li[^>]*id="menu-item-(\d+)"[^>]*>[\s\S]*?<a href="([^"]+)">([^<]+)<\/a>/g;
-        let subMatch;
-        while ((subMatch = subItemRegex.exec(submenuMatch[1])) !== null) {
-          const [, subId, subUrl, subTitle] = subMatch;
-          item.children.push({ id: subId, title: subTitle, url: subUrl });
-        }
-      }
-      data.menu.push(item);
+  const itemRe = /<li\b[^>]*id=["']menu-item-(\d+)["'][^>]*>([\s\S]*?)<\/li>/gi;
+  for (const itemMatch of menuMatch[1].matchAll(itemRe)) {
+    const [, id, block] = itemMatch;
+    const anchor = block.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/i);
+    if (!anchor) continue;
+    const entry = {
+      id,
+      title: anchor[2].replace(/<[^>]*>/g, '').trim(),
+      url: anchor[1],
+      children: [],
+    };
+    const submenu = block.match(/<ul\b[^>]*class=["'][^"']*sub-menu[^"']*["'][^>]*>([\s\S]*?)<\/ul>/i)?.[1] ?? '';
+    for (const sub of submenu.matchAll(/<li\b[^>]*id=["']menu-item-(\d+)["'][^>]*>[\s\S]*?<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+      entry.children.push({ id: sub[1], url: sub[2], title: sub[3].replace(/<[^>]*>/g, '').trim() });
     }
+    data.push(entry);
   }
-
-  // Extract footer menu
-  const footerRegex = /<nav class="top dfxc alg-cr">[\s\S]*?<ul class="menu[^"]*">([\s\S]*?)<\/ul>/;
-  const footerMatch = html.match(footerRegex);
-  if (footerMatch) {
-    const footerItemRegex = /<li[^>]*id="menu-item-(\d+)"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)">([^<]+)<\/a>/g;
-    let match;
-    while ((match = footerItemRegex.exec(footerMatch[1])) !== null) {
-      const [, id, url, title] = match;
-      data.footer.push({ id, title, url });
-    }
-  }
-
-  // Extract schedule
-  const scheduleRegex = /<div class="custom-tab-pane[^"]*"\s+id="(\w+)">([\s\S]*?)<\/div>\s*(?=<div class="custom-tab-pane|<\/div>\s*<\/div>)/g;
-  let scheduleMatch;
-  while ((scheduleMatch = scheduleRegex.exec(html)) !== null) {
-    const [, day, content] = scheduleMatch;
-    const scheduleItems = [];
-    const itemRegex = /<span class="schedule-time">([^<]+)<\/span>[\s\S]*?<p class="schedule-description">([^<]+)<\/p>/g;
-    let itemMatch;
-    while ((itemMatch = itemRegex.exec(content)) !== null) {
-      const [, time, description] = itemMatch;
-      scheduleItems.push({ time, description });
-    }
-    data.schedule[day] = scheduleItems;
-  }
-
-  // Extract random series
-  const randomSeriesRegex = /<section id="widget_list_movies_series-4"[\s\S]*?<ul class="post-lst[^"]*">([\s\S]*?)<\/ul>/;
-  const randomSeriesMatch = html.match(randomSeriesRegex);
-  if (randomSeriesMatch) data.randomSeries = extractMediaItems(randomSeriesMatch[1]);
-
-  // Extract random movies
-  const randomMoviesRegex = /<section id="widget_list_movies_series-5"[\s\S]*?<ul class="post-lst[^"]*">([\s\S]*?)<\/ul>/;
-  const randomMoviesMatch = html.match(randomMoviesRegex);
-  if (randomMoviesMatch) data.randomMovies = extractMediaItems(randomMoviesMatch[1]);
-
   return data;
 }
 
-function extractMediaItems(html) {
-  const items = [];
-  const itemRegex = /<li[^>]*id="post-(\d+)"[^>]*>([\s\S]*?)<\/li>/g;
-  let match;
-  while ((match = itemRegex.exec(html)) !== null) {
-    const [, id, content] = match;
-    const titleMatch = content.match(/<h2 class="entry-title">([^<]+)<\/h2>/);
-    const voteMatch  = content.match(/<span class="vote"><span>TMDB<\/span>\s*([\d.]+)<\/span>/);
-    const imgMatch   = content.match(/<img[^>]+src="([^"]+)"[^>]*alt="([^"]+)"/);
-    const urlMatch   = content.match(/<a href="([^"]+)" class="lnk-blk"><\/a>/);
-    const typeMatch  = content.match(/<span class="watch btn sm">View (Serie|Movie)<\/span>/);
-    items.push({
-      id,
-      title:  titleMatch ? titleMatch[1] : '',
-      rating: voteMatch  ? parseFloat(voteMatch[1]) : 0,
-      image:  imgMatch   ? imgMatch[1] : '',
-      url:    urlMatch   ? urlMatch[1] : '',
-      type:   typeMatch  ? typeMatch[1].toLowerCase() : '',
-    });
+function parseFooter(html) {
+  const footerBlock = html.match(/<footer\b[^>]*>[\s\S]*?<\/footer\s*>/i)?.[0] ??
+    html.match(/<nav\b[^>]*class=["'][^"']*(?:footer|top)[^"']*["'][^>]*>[\s\S]*?<\/nav\s*>/i)?.[0] ?? '';
+  const sourceLinks = footerBlock ? extractLinks(footerBlock) : extractLinks(html);
+  const footerNames = /privacy|dmca|contact|credits|terms/i;
+  const unique = new Set();
+  return sourceLinks.filter(link => {
+    if (!footerNames.test(`${link.title} ${link.href}`)) return false;
+    if (unique.has(link.href)) return false;
+    unique.add(link.href);
+    return true;
+  }).map((link, index) => ({ id: String(index + 1), title: link.title, url: link.href }));
+}
+
+function parseSchedule(html) {
+  const schedule = {};
+  const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+
+  // Older tab panes.
+  const paneRe = /<(?:div|section)\b[^>]*\bid=["'](monday|tuesday|wednesday|thursday|friday|saturday|sunday)["'][^>]*>([\s\S]*?)(?=<(?:div|section)\b[^>]*\bid=["'](?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)["']|<\/div>\s*<\/div>)/gi;
+  for (const pane of html.matchAll(paneRe)) {
+    const day = pane[1].toLowerCase();
+    const items = [];
+    const itemRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+    for (const item of pane[2].matchAll(itemRe)) {
+      const time = item[1].match(/class=["'][^"']*schedule-time[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i)?.[1];
+      const show = item[1].match(/class=["'][^"']*schedule-description[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i)?.[1];
+      if (time && show) items.push({ time: time.replace(/<[^>]+>/g, '').trim(), show: show.replace(/<[^>]+>/g, '').trim() });
+    }
+    schedule[day] = items;
   }
-  return items;
+
+  // Newer schedule pages print a heading such as "THURSDAY SCHEDULE" and
+  // pair time headings with show-name headings.
+  const scheduleHeadingRe = /<h([1-6])\b[^>]*>\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+Schedule\s*<\/h\1\s*>/gi;
+  for (const heading of html.matchAll(scheduleHeadingRe)) {
+    const day = heading[2].toLowerCase();
+    const after = html.slice(heading.index + heading[0].length);
+    const nextSection = after.search(/<h[1-3]\b[^>]*>[^<]*(?:schedule|stay updated|latest|random)/i);
+    const block = nextSection >= 0 ? after.slice(0, nextSection) : after;
+    const headings = [...block.matchAll(/<h[2-5]\b[^>]*>([\s\S]*?)<\/h[2-5]\s*>/gi)]
+      .map(match => match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const items = [];
+    for (let i = 0; i < headings.length - 1; i += 1) {
+      if (/^\d{1,2}:\d{2}(?:\s*[ap]m)?$/i.test(headings[i]))
+        items.push({ time: headings[i], show: headings[i + 1].replace(/\s*NEW EPISODE\s*/i, '').trim() });
+    }
+    if (items.length) schedule[day] = items;
+  }
+
+  for (const day of days) if (!schedule[day]) schedule[day] = [];
+  return schedule;
+}
+
+function mediaSummary(items) {
+  return items.map(item => ({
+    id: item.id.replace(/^post-/, ''),
+    title: item.title,
+    rating: Number(item.rating) || 0,
+    image: item.image || '',
+    url: item.url,
+    type: item.contentType === 'series' ? 'series' : item.contentType === 'movie' ? 'movie' : '',
+  }));
+}
+
+function parseHTML(html) {
+  return {
+    menu: parseMenu(html),
+    footer: parseFooter(html),
+    schedule: parseSchedule(html),
+    randomSeries: mediaSummary(scrapeNamedMediaList(html, /random\s+series/i)),
+    randomMovies: mediaSummary(scrapeNamedMediaList(html, /random\s+movies/i)),
+  };
 }
 
 export default async function handler(request) {
+  const guard = guardMethod(request);
+  if (guard) return guard;
+
   const { searchParams } = new URL(request.url);
   const section = searchParams.get('section');
-  const query   = searchParams.get('s') || '';
-
+  const query = searchParams.get('s') || '';
   try {
-    const path = query ? `/?s=${encodeURIComponent(query)}` : '/home';
+    const path = query ? `/s?q=${encodeURIComponent(query)}` : '/home';
     const { html } = await fetchPage(path);
-    const parsedData = parseHTML(html);
-
+    const data = parseHTML(html);
     if (section) {
       const sectionMap = {
-        '1': parsedData.menu,         'menu': parsedData.menu,
-        '2': parsedData.footer,       'footer': parsedData.footer,
-        '3': parsedData.schedule,     'schedule': parsedData.schedule,
-        '4': parsedData.randomSeries, 'randomseries': parsedData.randomSeries, 'random-series': parsedData.randomSeries,
-        '5': parsedData.randomMovies, 'randommovies': parsedData.randomMovies, 'random-movies': parsedData.randomMovies,
+        '1': data.menu, 'menu': data.menu,
+        '2': data.footer, 'footer': data.footer,
+        '3': data.schedule, 'schedule': data.schedule,
+        '4': data.randomSeries, 'randomseries': data.randomSeries, 'random-series': data.randomSeries,
+        '5': data.randomMovies, 'randommovies': data.randomMovies, 'random-movies': data.randomMovies,
       };
       const sectionData = sectionMap[section.toLowerCase()];
-      if (sectionData) {
-        return new Response(JSON.stringify({ success: true, section, data: sectionData }), {
-          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-        });
-      } else {
-        return new Response(JSON.stringify({
-          success: false,
-          error: 'Invalid section',
-          availableSections: ['menu (1)', 'footer (2)', 'schedule (3)', 'randomSeries (4)', 'randomMovies (5)'],
-        }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-        });
-      }
+      if (sectionData !== undefined) return json({ success: true, section, data: sectionData });
+      return json({
+        success: false,
+        error: 'Invalid section',
+        availableSections: ['menu (1)', 'footer (2)', 'schedule (3)', 'randomSeries (4)', 'randomMovies (5)'],
+      }, 400);
     }
-
-    return new Response(JSON.stringify({ success: true, data: parsedData }), {
-      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-    });
-
+    return json({ success: true, data });
   } catch (error) {
-    return new Response(JSON.stringify({ success: false, error: error.message }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-    });
+    return json({ success: false, error: error.message }, 500);
   }
 }

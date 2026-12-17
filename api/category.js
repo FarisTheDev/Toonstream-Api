@@ -2,21 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
-import { parseMediaItem, scrapePagination, json, guardMethod } from '../lib/helper.js';
-
-function scrapeContent(html) {
-  const block = html.match(
-    /<div[^>]*class="[^"]*section movies[^"]*"[^>]*>[\s\S]*?<ul[^>]*class="post-lst[^"]*"[^>]*>([\s\S]*?)<\/ul>/
-  )?.[1];
-  if (!block) return [];
-  const results = [];
-  for (const item of block.matchAll(
-    /<li[^>]*id="post-(\d+)"[^>]*class="([^"]*)"[^>]*>\s*<article[^>]*>([\s\S]*?)<\/article>\s*<\/li>/g
-  )) {
-    results.push(parseMediaItem(item[1], item[2], item[3]));
-  }
-  return results;
-}
+import { scrapeMediaList, scrapePagination, json, guardMethod } from '../lib/helper.js';
 
 export default async function handler(request) {
   const guard = guardMethod(request);
@@ -27,22 +13,21 @@ export default async function handler(request) {
     const path = searchParams.get('path');
     const page = searchParams.get('page');
 
-    if (!path)
-      return json({ success: false, error: 'Parameter "path" (category path) is required.' }, 400);
+    if (!path) return json({ success: false, error: 'Parameter "path" (category path) is required.' }, 400);
+    if (page && (!/^\d+$/.test(page) || Number(page) < 1))
+      return json({ success: false, error: 'Page must be 1 or greater.' }, 400);
 
     const finalPath = page
       ? `/category/${path}/page/${page}/`
       : `/category/${path}/`;
-
     const { html, baseUrl } = await fetchPage(finalPath);
-
-    const items      = scrapeContent(html);
+    const items = scrapeMediaList(html);
     const pagination = scrapePagination(html);
 
     return json({
       success: true,
       category: path,
-      page:     page ? Number(page) : 1,
+      page: page ? Number(page) : 1,
       baseUrl,
       total_items: items.length,
       items,
@@ -52,8 +37,8 @@ export default async function handler(request) {
         nextPageUrl: pagination.nextPageUrl,
         prevPageUrl: pagination.prevPageUrl,
         currentPage: pagination.currentPage,
-        totalPages:  pagination.totalPages,
-        pages:       pagination.pages,
+        totalPages: pagination.totalPages,
+        pages: pagination.pages,
       },
     });
   } catch (err) {

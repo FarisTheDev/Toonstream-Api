@@ -2,44 +2,31 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
-import { parseMediaItem, scrapePostList, scrapePagination, json, guardMethod } from '../lib/helper.js';
-
-function scrapeSeries(html) {
-  const block = html.match(
-    /<div[^>]*class="[^"]*section movies[^"]*"[^>]*>[\s\S]*?<ul[^>]*class="post-lst[^"]*"[^>]*>([\s\S]*?)<\/ul>/
-  )?.[1];
-  if (!block) return [];
-  const results = [];
-  for (const item of block.matchAll(
-    /<li[^>]*id="post-(\d+)"[^>]*class="([^"]*)"[^>]*>\s*<article[^>]*>([\s\S]*?)<\/article>\s*<\/li>/g
-  )) {
-    results.push(parseMediaItem(item[1], item[2], item[3]));
-  }
-  return results;
-}
+import { scrapeMediaList, scrapeNamedMediaList, scrapePostList, scrapePagination, json, guardMethod } from '../lib/helper.js';
 
 export default async function handler(request) {
   const guard = guardMethod(request);
   if (guard) return guard;
 
   try {
-    const page = parseInt(new URL(request.url).searchParams.get('page') || '1');
-    if (page < 1) return json({ success: false, error: 'Page must be 1 or greater.' }, 400);
+    const page = Number(new URL(request.url).searchParams.get('page') || '1');
+    if (!Number.isInteger(page) || page < 1)
+      return json({ success: false, error: 'Page must be 1 or greater.' }, 400);
 
-    const path = page > 1 ? `/series/page/${page}/` : `/series/`;
+    const path = page > 1 ? `/series/page/${page}/` : '/series/';
     const { html, baseUrl } = await fetchPage(path);
-
-    const series       = scrapeSeries(html);
-    const pagination   = scrapePagination(html);
-    const randomSeries = scrapePostList(html, 'widget_list_movies_series-4');
-    const pageTitle    = html.match(/<[^>]*class="[^"]*section-title[^"]*"[^>]*>(.*?)<\/[^>]+>/)?.[1]?.trim() ?? '';
+    const series = scrapeMediaList(html);
+    const pagination = scrapePagination(html);
+    const namedRandom = scrapeNamedMediaList(html, /random\s+series/i);
+    const randomSeries = namedRandom.length ? namedRandom : scrapePostList(html, 'widget_list_movies_series-4');
+    const pageTitle = html.match(/<[^>]*class=["'][^"']*section-title[^"']*["'][^>]*>(.*?)<\/[^>]+>/i)?.[1]?.replace(/<[^>]+>/g, '').trim() || 'Series';
 
     return json({
       success: true,
       data: {
         baseUrl,
-        pageUrl:   baseUrl + path,
-        pageType:  'series',
+        pageUrl: baseUrl + path,
+        pageType: 'series',
         pageNumber: page,
         pageTitle,
         scrapedAt: new Date().toISOString(),
@@ -48,10 +35,10 @@ export default async function handler(request) {
         randomSeries,
       },
       stats: {
-        seriesCount:      series.length,
+        seriesCount: series.length,
         randomSeriesCount: randomSeries.length,
-        currentPage:      pagination.currentPage,
-        totalPages:       pagination.totalPages,
+        currentPage: pagination.currentPage,
+        totalPages: pagination.totalPages,
       },
     });
   } catch (err) {
