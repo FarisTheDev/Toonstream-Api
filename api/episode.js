@@ -15,7 +15,7 @@ import {
 const LANGUAGES = [
   ['English', /\b(?:english|eng)\b/i],
   ['Hindi', /\bhindi\b/i],
-  ['Japanese', /\b(?:japanese|jap)\b/i],
+  ['Japanese', /\b(?:japanese|japaneses|jap)\b/i],
   ['Spanish', /\bspanish\b/i],
   ['French', /\bfrench\b/i],
   ['German', /\bgerman\b/i],
@@ -380,9 +380,7 @@ export default async function handler(request) {
 
     const finalSeasons = seasons.length ? seasons : (seriesMetadata?.seasons || []);
     const categories = episodeInfo.categories;
-    const categoryLanguages = categories
-      .map(category => category.name)
-      .filter(name => LANGUAGES.some(([language]) => language.toLowerCase() === name.toLowerCase()));
+    const categoryLanguages = categories.flatMap(category => detectedLanguages(category.name));
     const serverLanguages = servers.flatMap(server => server.languages || []);
     const languages = [...new Set([...categoryLanguages, ...serverLanguages])];
     const navigation = scrapeNavigation(html, episodes, slug);
@@ -433,4 +431,5 @@ export {
   scrapeSeasons,
   scrapeDownloadServers,
   parseSeriesMetadata,
+  detectedLanguages,
 };

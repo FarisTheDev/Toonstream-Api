@@ -6,6 +6,7 @@ import episodeHandler, {
   scrapeEpisodes,
   scrapeEpisodeInfo,
   scrapeSeasons,
+  detectedLanguages,
 } from '../api/episode.js';
 
 const episodeItems = [1, 2, 3].map(number => `
@@ -70,6 +71,10 @@ test('episode parsers read current season, episode labels, title, and download s
   assert.equal(servers[0].src, 'https://video.example/ruby');
   assert.deepEqual(servers[0].languages, ['English', 'Hindi', 'Japanese']);
   assert.equal(servers[0].quality, '1080p');
+});
+
+test('normalizes the source site\'s Japaneses label to Japanese', () => {
+  assert.deepEqual(detectedLanguages('English Hindi Japaneses'), ['English', 'Hindi', 'Japanese']);
 });
 
 test('series metadata parser extracts linked genres, cast, rating, and seasons', () => {
