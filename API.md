@@ -4,10 +4,10 @@ A scraping/metadata API for a cartoon & anime streaming site. It is deployed as 
 
 - **Runtime:** Vercel Edge (`export const config = { runtime: 'edge' }` in every handler)
 - **Upstream target:** `BASE_URL` in [`src/config.js`](src/config.js) (currently `https://tooniboy.xyz`)
-- **Methods:** `GET` only (`OPTIONS` is answered for CORS preflight; anything else → `405`)
+- **Methods:** `GET` / `HEAD` (`OPTIONS` is answered for CORS preflight; anything else → `405`)
 - **CORS:** every response carries `Access-Control-Allow-Origin: *`
 - **Caching:** `200` responses get `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`; errors get `no-store`
-- **Limits:** functions run with 1024 MB and a 30 s max duration (`vercel.json`); upstream fetches time out after 30 s (25 s for the proxy)
+- **Limits:** functions run with 1024 MB and a 60 s max duration (`vercel.json`); upstream fetches time out after 30 s (8–10 s per embed hop; 25 s for the stream proxy)
 
 ---
 
@@ -62,6 +62,11 @@ pretty paths in the tables below are `vercel.json` rewrites onto it. Both work �
 the rewrite maps path segments onto query params (e.g. `/search/naruto` →
 `/api/search?q=naruto`), so you can always call the `/api/...` form with explicit
 query parameters (useful for pagination).
+
+**CORS & methods:** every response carries `Access-Control-Allow-Origin: *`.
+`GET` and `HEAD` are allowed; `OPTIONS` is answered directly (preflight echoes
+the requested headers, `Access-Control-Max-Age: 86400`), so browser apps can call
+the API cross-origin without a proxy of their own.
 
 ---
 
@@ -393,7 +398,7 @@ curl https://<your-host>/movies/forgotten-island
         "optionId": "options-1",
         "active": true,
         "originalSrc": "https://embed.example/…",
-        "src": "https://<your-host>/api/embed?url=…"   // ready-to-use proxy URL
+        "src": "https://<your-host>/api/embed?url=…"   // resolver URL — call with json=1 to get stream_url for hls.js
       } ]
     },
     "comments": [ {
@@ -841,7 +846,7 @@ The response body is the upstream page verbatim (with its `Content-Type`), plus
 |---|---|---|
 | `400` | missing/invalid parameter, invalid proxy path | `{"success":false,"error":"…"}` |
 | `404` | unknown upstream category (`/category/…`) | `{"success":false,"error":"Category not found."}` |
-| `405` | any method other than `GET`/`OPTIONS` | `{"success":false,"error":"Method not allowed. Use GET."}` |
+| `405` | any method other than `GET`/`HEAD`/`OPTIONS` | `{"success":false,"error":"Method not allowed. Use GET."}` |
 | `500` | scrape/parse failure (message contains `HTTP <code>` when upstream failed) | `{"success":false,"error":"…"}` |
 | `502` | proxy upstream request failed | `{"success":false,"error":"Upstream request failed: …"}` |
 
@@ -870,9 +875,10 @@ npm run serve & npm run smoke -- http://localhost:3000
 ```
 
 It walks `/` → `/home` → `/search` → `/series` → `/series/:slug` →
-`/episode/:slug` → `/api/embed` and reports `PASS`/`WARN`/`FAIL` per step,
-including a HEAD probe on the resolved media URL. It also asserts every
-playable URL the API emits is absolute. Exit code `0` = no failures.
+`/episode/:slug` → `/api/embed` → `/api/stream` and reports `PASS`/`WARN`/`FAIL`
+per step, including a HEAD probe on the resolved media URL and a CORS/manifest-
+rewrite check of the stream proxy. It also asserts every playable URL the API
+emits is absolute. Exit code `0` = no failures.
 
 **Changing the target site:** edit `BASE_URL` in [`src/config.js`](src/config.js) —
 no other changes needed.
@@ -887,5 +893,5 @@ lib/helper.js   HTML parsing, media-item & pagination extraction, json()/guardMe
 src/config.js   BASE_URL constant
 scripts/        serve.mjs (local server) and smoke.mjs (live deployment check)
 test/           node:test suites with HTML fixtures
-vercel.json     pretty-path rewrites, function limits (1024 MB / 30 s)
+vercel.json     pretty-path rewrites, function limits (1024 MB / 60 s)
 ```
