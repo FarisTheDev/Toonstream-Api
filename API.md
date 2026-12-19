@@ -604,14 +604,16 @@ Resolves an embed/hosting page to its actual playable URL. Handler:
 
 | Param | Notes |
 |---|---|
-| `url` | **required** — the embed page URL (URL-encoded, absolute) |
+| `url` | **required** — the embed page URL (URL-encoded). Absolute, protocol-relative, or site-relative (resolved against the configured site). |
 | `json` | `1` to get JSON instead of a redirect |
 | `trid`, `trtype` | optional; forwarded onto the resolved URL (also read from `url`'s own query) |
 
 Resolution handles lazy-loaded iframes (`data-src`/`data-lazy-src`/`data-embed`),
 HTML entities and JS escapes in srcs, relative/protocol-relative URLs (resolved
-against the embed page), and — when the page has no iframe at all — direct media
-URLs (`file`/`sources` entries such as `.mp4`/`.m3u8`) found in inline scripts.
+against the embed page), direct media URLs (`file`/`sources` entries such as
+`.mp4`/`.m3u8`) found in inline scripts, and **nested embed chains** — when the
+first iframe is itself another wrapper page, it is followed (up to 3 hops) until
+streamable media is found. All emitted URLs are absolute.
 
 ```bash
 # machine-readable
@@ -622,7 +624,7 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
 ```
 
 ```jsonc
-// ?json=1
+// ?json=1 — playable targets are mirrored at the top level and under `result`
 {
   "parsed": {
     "original_url": "…",
@@ -631,19 +633,19 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
     "trtype": null
   },
   "resolved_url": "https://embed.example/x?id=1",
-  "result": {
-    "iframe_src": "https://cdn.example/player/abc",   // player iframe, or null
-    "video_url": "https://cdn.example/stream.mp4",    // direct media fallback, or null
-    "media_urls": ["https://cdn.example/stream.mp4"], // all media URLs found
-    "redirect_target": "https://cdn.example/player/abc"  // best single target
-  }
+  "iframe_src": "https://cdn.example/player/abc",   // first player iframe, or null
+  "video_url": "https://cdn.example/stream.mp4",    // best direct media, or null
+  "media_urls": ["https://cdn.example/stream.mp4"], // all media URLs found (absolute)
+  "redirect_target": "https://cdn.example/stream.mp4",
+  "result": { /* same four fields, kept for compatibility */ }
 }
 ```
 
-Without `json=1` the response is a **302 redirect** to `redirect_target` (the
-player iframe, else a direct media URL, else the original page). All responses
-carry `Access-Control-Allow-Origin: *`, so browser players can call this
-endpoint directly; `OPTIONS` is answered for CORS preflight.
+Without `json=1` the response is a **302 redirect** to `redirect_target`
+(direct media first — what players can actually play — else the player iframe,
+else the original page). All responses carry `Access-Control-Allow-Origin: *`,
+so browser players can call this endpoint directly; `OPTIONS` is answered for
+CORS preflight.
 
 ---
 
@@ -790,9 +792,27 @@ The response body is the upstream page verbatim (with its `Content-Type`), plus
 ```bash
 npm install
 npm test          # node --test (mocked HTML fixtures, no network)
+npm run serve     # run the whole API locally without Vercel (PORT=3000)
 vercel dev        # local dev server
 vercel            # deploy
 ```
+
+### Verifying a live deployment
+
+Unit tests use mocked HTML fixtures — they prove the parsers, not production
+reliability. To verify an actual deployment (upstream site, embed hosts, and
+playback data included), run the smoke checker against it:
+
+```bash
+npm run smoke -- https://your-app.vercel.app "one piece"
+# or against a local instance:
+npm run serve & npm run smoke -- http://localhost:3000
+```
+
+It walks `/` → `/home` → `/search` → `/series` → `/series/:slug` →
+`/episode/:slug` → `/api/embed` and reports `PASS`/`WARN`/`FAIL` per step,
+including a HEAD probe on the resolved media URL. It also asserts every
+playable URL the API emits is absolute. Exit code `0` = no failures.
 
 **Changing the target site:** edit `BASE_URL` in [`src/config.js`](src/config.js) —
 no other changes needed.
@@ -802,8 +822,10 @@ no other changes needed.
 ```
 api/            one Edge handler per endpoint (rewritten onto by vercel.json)
 lib/scrape.js   fetchPage()/fetchUrl() — native fetch + browser-like headers
+lib/embed.js    embed-chain resolution (nested wrappers → direct media)
 lib/helper.js   HTML parsing, media-item & pagination extraction, json()/guardMethod()
 src/config.js   BASE_URL constant
+scripts/        serve.mjs (local server) and smoke.mjs (live deployment check)
 test/           node:test suites with HTML fixtures
 vercel.json     pretty-path rewrites, function limits (1024 MB / 30 s)
 ```
