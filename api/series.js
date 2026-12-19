@@ -6,6 +6,7 @@ import {
   decodeHtml,
   extractHtmlElements,
   extractLinks,
+  extractTermLinks,
   normalizeImage,
   json,
   guardMethod,
@@ -21,17 +22,64 @@ const allText = (html, re) => {
 };
 
 function parseSeries(html, slug) {
+  // Title: tolerant of attribute order and heading level — the live markup no
+  // longer matches `<h1 class="entry-title">` literally.
+  const headings = extractHtmlElements(html, ['h1', 'h2']);
+  const titleEl = headings.find(node => /(?:^|\s)entry-title(?:\s|$)/i.test(node.attrs.class || ''))
+    || headings.find(node => node.tag === 'h1' && node.text.trim());
+  const docTitle = first(html, /<title[^>]*>([\s\S]*?)<\/title>/i)
+    ?.replace(/\s*[|–—-]\s*(?:tooniboy|toonstream).*$/i, '')
+    .trim();
+  const title = clean(titleEl?.text) || docTitle || clean(slug.replace(/-/g, ' '));
+
+  // Poster: first content image, skipping site chrome.
+  const skipImg = /logo|slider|flag|language|avatar|social|emoji|banner|icon/i;
+  const images = extractHtmlElements(html, 'img')
+    .map(node => ({
+      src: node.attrs['data-lazy-src'] || node.attrs['data-src'] || node.attrs['data-original'] || node.attrs.src || '',
+      marks: `${node.attrs.class || ''} ${node.attrs.alt || ''}`,
+    }))
+    .filter(item => item.src && !/^data:/i.test(item.src));
+  const poster = images.find(item => !skipImg.test(item.src) && !skipImg.test(item.marks)) || images[0];
+  const image = fixImg(poster?.src);
+
+  // Rating scoped to the page's own vote badge (first match wins).
+  const voteEl = extractHtmlElements(html, ['span', 'div'])
+    .find(node => /(?:^|\s)(?:vote|rating|score)(?:\s|$)/i.test(`${node.attrs.class || ''} ${node.attrs.id || ''}`));
+  const voteText = voteEl?.text || '';
+  const rating = voteText.match(/(?:TMDB|IMDb)\s*([\d.]+)/i)?.[1]
+    || voteText.match(/([\d.]+)\s*(?:TMDB|IMDb)/i)?.[1]
+    || '';
+
+  const year = first(html, /class="year[^"]*">(\d{4})/)
+    || extractHtmlElements(html, ['span', 'div'])
+      .find(node => /(?:^|\s)year(?:\s|$)/i.test(node.attrs.class || ''))
+      ?.text.match(/\b(\d{4})\b/)?.[1]
+    || null;
+
+  // Counts like "18 Seasons" — any wrapping tag/attr order, then plain text.
+  const countOf = (label) => {
+    const tagged = html.match(new RegExp(`<([a-z][\\w:-]*)[^>]*>\\s*(\\d+)\\s*</\\1>\\s*${label}`, 'i'));
+    const plain = html.replace(/<[^>]+>/g, ' ').match(new RegExp(`(\\d+)\\s+${label}\\b`, 'i'));
+    return Number(tagged?.[2] ?? plain?.[1] ?? 0);
+  };
+
+  const namesOf = (links, fallback) => {
+    const names = links.map(link => link.name);
+    return names.length ? names : fallback.filter(value => value && !/^[\s,·|.&-]+$/.test(value));
+  };
+
   return {
     seriesSlug:    slug,
-    title:         first(html, /<h1 class="entry-title">(.*?)<\/h1>/),
-    image:         fixImg(html.match(/<figure><img[^>]+src="([^"]+)"/)?.[1]),
-    rating:        first(html, /TMDB<\/span>\s*([\d.]+)/),
-    year:          first(html, /class="year[^"]*">(\d{4})<\/span>/),
-    totalSeasons:  Number(first(html, /<span>(\d+)<\/span>\s*Seasons/) ?? 0),
-    totalEpisodes: Number(first(html, /<span>(\d+)<\/span>\s*Episodes/) ?? 0),
-    categories:    allText(html, /class="genres">([\s\S]*?)<\/span>/),
-    tags:          allText(html, /class="tag fa-tag">([\s\S]*?)<\/span>/),
-    cast:          allText(html, /class="loadactor">([\s\S]*?)<\/p>/),
+    title,
+    image,
+    rating,
+    year:          year ?? null,
+    totalSeasons:  countOf('Seasons?'),
+    totalEpisodes: countOf('Episodes?'),
+    categories:    namesOf(extractTermLinks(html, 'categories'), allText(html, /class="genres">([\s\S]*?)<\/span>/)),
+    tags:          namesOf(extractTermLinks(html, 'tags'), allText(html, /class="tag fa-tag">([\s\S]*?)<\/span>/)),
+    cast:          namesOf(extractTermLinks(html, 'cast'), allText(html, /class="loadactor">([\s\S]*?)<\/p>/)),
     availableSeasons: [...new Set(
       [...html.matchAll(/data-season="(\d+)"/g)].map(m => Number(m[1]))
     )].sort((a, b) => a - b).map(n => ({ seasonNumber: n, name: `Season ${n}` })),

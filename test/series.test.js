@@ -151,3 +151,43 @@ test('a broken season page does not fail the whole series response', async () =>
     globalThis.fetch = originalFetch;
   }
 });
+
+// Mirrors the live markup quirks found in production: heading attributes in
+// arbitrary order, counts wrapped in <strong>, a vote badge split across
+// spans, and comma-separated taxonomy links.
+const tolerantHtml = `<html><head><title>Cool Show - Tooniboy</title></head><body>
+  <h1 data-x="1" class="x entry-title y">Cool Show</h1>
+  <figure><img data-lazy-src="https://img.example/cover.jpg" alt="Cool Show"></figure>
+  <div class="vote"><span>TMDB</span> <span class="num">8.5</span></div>
+  <span class="year">2020</span>
+  <p><strong>18</strong> Seasons <strong>500</strong> Episodes</p>
+  <span class="genres"><a href="/category/animation">Animation</a>, <a href="/category/hindi">Hindi</a></span>
+  <div class="loadactor"><p><a href="/cast/a">Actor A</a>, <a href="/cast/b">Actor B</a></p></div>
+  <div class="seasons"><a data-season="1">Season 1</a><a data-season="2">Season 2</a></div>
+</body></html>`;
+
+test('series metadata survives attribute-order drift and junk separators', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    if (String(input).includes('/series/cool-show')) {
+      return new Response(tolerantHtml, { status: 200 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+  try {
+    const response = await seriesHandler(new Request('https://api.example/api/series?slug=cool-show'));
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.data.title, 'Cool Show');
+    assert.equal(body.data.image, 'https://img.example/cover.jpg');
+    assert.equal(body.data.rating, '8.5');
+    assert.equal(body.data.year, '2020');
+    assert.equal(body.data.totalSeasons, 18);
+    assert.equal(body.data.totalEpisodes, 500);
+    assert.deepEqual(body.data.categories, ['Animation', 'Hindi']);
+    assert.deepEqual(body.data.cast, ['Actor A', 'Actor B']);
+    assert.deepEqual(body.data.requestedSeasons, [1, 2]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

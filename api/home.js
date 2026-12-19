@@ -3,6 +3,7 @@ export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
 import {
+  absolutizeUrl,
   normalizeImage,
   scrapePostList,
   scrapeNamedMediaList,
@@ -109,7 +110,13 @@ export default async function handler(request) {
     const data = {
       baseUrl,
       scrapedAt: new Date().toISOString(),
-      featured: scrapeFeaturedShows(html),
+      // Featured images/links arrive site-relative — hand consumers absolute
+      // URLs like every other media field.
+      featured: scrapeFeaturedShows(html).map(item => ({
+        ...item,
+        image: absolutizeUrl(item.image, baseUrl) || item.image,
+        searchUrl: absolutizeUrl(item.searchUrl, baseUrl) || item.searchUrl,
+      })),
       latestEpisodes: scrapeLatestEpisodes(html),
       latestSeries: namedSeries.length ? namedSeries : scrapePostList(html, 'widget_list_movies_series-2'),
       latestMovies: namedMovies.length ? namedMovies : scrapePostList(html, 'widget_list_movies_series-3'),
