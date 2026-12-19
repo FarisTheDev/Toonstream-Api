@@ -32,3 +32,52 @@ test('search endpoint uses Tooniboy /s?q= route and parses the results list', as
     globalThis.fetch = originalFetch;
   }
 });
+
+function card(title, slug) {
+  return `<li class="type-series"><article>
+    <h2 class="entry-title">${title}</h2>
+    <img alt="${title}" src="https://image.tmdb.org/t/p/w780/${slug}.jpg">
+    <a href="/series/${slug}">View Series</a>
+  </article></li>`;
+}
+
+test('prefers the results list over a larger random sidebar widget', async () => {
+  const html = `<html><body>
+    <main><div class="content"><h2>Results</h2><ul class="results">
+      ${card('Result One', 'result-one')}${card('Result Two', 'result-two')}${card('Result Three', 'result-three')}
+    </ul></div></main>
+    <section class="widget"><h3>Random Series</h3><ul>
+      ${card('Random A', 'random-a')}${card('Random B', 'random-b')}${card('Random C', 'random-c')}${card('Random D', 'random-d')}${card('Random E', 'random-e')}
+    </ul></section>
+  </body></html>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  try {
+    const response = await searchHandler(new Request('https://api.example/api/search?q=result'));
+    const body = await response.json();
+    assert.equal(body.success, true);
+    assert.deepEqual(body.data.results.map(item => item.title), ['Result One', 'Result Two', 'Result Three']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('returns compact result rows that have no poster image', async () => {
+  const html = `<html><body><div class="search-results"><ul>
+    <li><a href="/series/blue-lock">Blue Lock</a><span>2022</span></li>
+    <li><a href="/movies/suzume">Suzume</a></li>
+  </ul></div></body></html>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  try {
+    const response = await searchHandler(new Request('https://api.example/api/search?q=blue'));
+    const body = await response.json();
+    assert.equal(body.success, true);
+    assert.deepEqual(body.data.results.map(item => item.title), ['Blue Lock', 'Suzume']);
+    assert.deepEqual(body.data.results.map(item => item.url), ['/series/blue-lock', '/movies/suzume']);
+    assert.equal(body.data.results[0].contentType, 'series');
+    assert.equal(body.data.results[1].contentType, 'movie');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

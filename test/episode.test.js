@@ -115,3 +115,51 @@ test('episode endpoint enriches missing metadata from the matching series page',
     globalThis.fetch = originalFetch;
   }
 });
+
+test('episode servers resolve embeds against the embed host, not the scraped site', async () => {
+  const serverHtml = `<html><head><title>Cool Show 1x1 - Tooniboy</title></head><body>
+    <div class="post-thumbnail"><img alt="Cool Show" src="https://img.example/cover.jpg"></div>
+    <div class="description">A show.</div>
+    <span class="genres"><a href="/category/action">Action</a></span>
+    <ul class="cast-lst"><li><a href="/cast/someone">Someone</a></li></ul>
+    <div class="seasons"><a data-season="1">Season 1</a></div>
+    <ul class="aa-tbs aa-tbs-video">
+      <li><a href="#options-1">Server <span>1</span> VidPlay</a></li>
+    </ul>
+    <div id="options-1" class="video"><iframe data-src="https://embed.example/e/1?tok=a&#038;lang=en"></iframe></div>
+    <ul><li><article class="episode-card">
+      <img alt="Cool Show 1x1" src="https://img.example/e1.jpg"><span>1x1</span><h5>S 1 | E 1</h5>
+      <a href="/episode/cool-show-1x1/">View</a>
+    </article></li></ul>
+  </body></html>`;
+  const embedHtml = `<html><body><iframe src="https://cdn.example/master.m3u8"></iframe></body></html>`;
+
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    requested.push(url.host + url.pathname + url.search);
+    if (url.host === 'embed.example') return new Response(embedHtml, { status: 200 });
+    if (url.pathname.startsWith('/episode/')) return new Response(serverHtml, { status: 200 });
+    return new Response('Not found', { status: 404 });
+  };
+  try {
+    const response = await episodeHandler(new Request('https://api.example/api/episode?slug=cool-show-1x1'));
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.stats.totalServersAvailable, 1);
+
+    // The iframe src is entity-decoded and the server src is the resolved
+    // playable stream, not the wrapper page.
+    assert.equal(body.data.servers[0].originalSrc, 'https://embed.example/e/1?tok=a&lang=en');
+    assert.equal(body.data.servers[0].src, 'https://cdn.example/master.m3u8');
+
+    // Regression guard: the handler used to call the *scraped site's*
+    // /api/embed (tooniboy.xyz), which does not exist — resolution always
+    // failed and players got the raw wrapper URL.
+    assert.ok(!requested.some(entry => entry.includes('/api/embed')));
+    assert.ok(requested.some(entry => entry.startsWith('embed.example/')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
