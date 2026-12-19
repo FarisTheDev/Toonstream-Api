@@ -37,6 +37,8 @@ vercel            # deploy
 
 ## API Routes
 
+> 📖 **Full documentation with request/response examples lives in [API.md](API.md).**
+
 | Route | Description |
 |---|---|
 | `GET /` | Site meta + homepage article |
