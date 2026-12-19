@@ -2,7 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage, getBaseUrl } from '../lib/scrape.js';
-import { normalizeImage, json, guardMethod } from '../lib/helper.js';
+import { absolutizeUrl, normalizeImage, json, guardMethod } from '../lib/helper.js';
 
 function scrapeMovieDetails(html) {
   const m  = (re) => html.match(re)?.[1] ?? null;
@@ -53,7 +53,7 @@ function scrapeMovieDetails(html) {
   };
 }
 
-function scrapeVideoOptions(html, apiBase) {
+function scrapeVideoOptions(html, apiBase, pageUrl = '') {
   const languages = [...html.matchAll(
     /<span[^>]+tab="(ln\d+)"[^>]*class="[^"]*btn([^"]*)"[^>]*>(.*?)<\/span>/g
   )].map(m => ({ language: m[3].trim(), tabId: m[1], active: m[2].includes('active') }));
@@ -74,13 +74,21 @@ function scrapeVideoOptions(html, apiBase) {
   }));
 
   const iframes = [...html.matchAll(
-    /<div[^>]+id="(options-\d+)"[^>]*class="[^"]*video([^"]*)"[^>]*>[\s\S]*?<iframe[^>]+(?:src|data-src)="([^"]+)"/g
-  )].map(m => ({
-    optionId:    m[1],
-    active:      m[2].includes('on'),
-    originalSrc: m[3],
-    src:         `${apiBase}/api/embed?url=${encodeURIComponent(m[3])}`,
-  }));
+    /<div[^>]+id="(options-\d+)"[^>]*class="[^"]*video([^"]*)"[^>]*>[\s\S]*?(<iframe\b[^>]*>)/gi
+  )].map(m => {
+    const tag = m[3];
+    const attr = tag.match(/\b(?:src|data-src|data-lazy-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const raw = attr?.[1] ?? attr?.[2] ?? attr?.[3] ?? '';
+    // Clean entities and resolve relative URLs before wrapping in /api/embed —
+    // raw values here are what used to make players refuse the stream.
+    const cleaned = absolutizeUrl(raw, pageUrl) || raw.trim();
+    return {
+      optionId:    m[1],
+      active:      m[2].includes('on'),
+      originalSrc: cleaned,
+      src:         cleaned ? `${apiBase}/api/embed?url=${encodeURIComponent(cleaned)}` : null,
+    };
+  }).filter(frame => frame.src);
 
   return { languages, servers, iframes };
 }
@@ -130,9 +138,10 @@ export default async function handler(request) {
 
     const { html, baseUrl } = await fetchPage(`/movies/${path}/`);
     const apiBase    = `${url.protocol}//${url.host}`;
+    const pageUrl    = `${baseUrl}/movies/${path}/`;
     const postId     = html.match(/postid-(\d+)/)?.[1] ?? null;
     const details    = scrapeMovieDetails(html);
-    const video      = scrapeVideoOptions(html, apiBase);
+    const video      = scrapeVideoOptions(html, apiBase, pageUrl);
     const comments   = scrapeComments(html);
     const related    = scrapeRelatedMovies(html);
 

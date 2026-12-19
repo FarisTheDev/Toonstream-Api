@@ -1,8 +1,9 @@
 // api/episode.js
 export const config = { runtime: 'edge' };
 
-import { fetchPage, fetchUrl, getBaseUrl } from '../lib/scrape.js';
+import { fetchPage } from '../lib/scrape.js';
 import {
+  absolutizeUrl,
   decodeHtml,
   extractHtmlElements,
   extractLinks,
@@ -11,6 +12,7 @@ import {
   json,
   guardMethod,
 } from '../lib/helper.js';
+import { resolveEmbed } from '../lib/embed.js';
 
 const LANGUAGES = [
   ['English', /\b(?:english|eng)\b/i],
@@ -206,7 +208,7 @@ function detectedLanguages(text) {
   return LANGUAGES.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
 }
 
-function scrapeDownloadServers(html) {
+function scrapeDownloadServers(html, pageUrl = '') {
   const links = extractHtmlElements(html, 'a', { includeAncestors: true })
     .filter(element => /^download$/i.test(cleanText(element.text)) && element.attrs.href);
   const servers = [];
@@ -237,34 +239,42 @@ function scrapeDownloadServers(html) {
       language: languages.join(', '),
       languages,
       quality,
-      originalSrc: link.attrs.href,
-      src: link.attrs.href,
+      originalSrc: absolutizeUrl(link.attrs.href, pageUrl) || link.attrs.href,
+      src: absolutizeUrl(link.attrs.href, pageUrl) || link.attrs.href,
     });
   }
   return servers;
 }
 
+/**
+ * Resolve an embed page to its playable URL, in-process.
+ *
+ * NOTE: this used to call `${upstream-site}/api/embed` over HTTP — the *scraped
+ * site's* origin (via getBaseUrl()), not this API's own host — so resolution
+ * always 404'd and players were handed the raw wrapper page. The shared
+ * resolver now does the work directly against the embed host.
+ */
 async function fetchEmbedUrl(originalUrl) {
   try {
-    const base = await getBaseUrl();
-    const res = await fetchUrl(
-      `${new URL(base).origin}/api/embed?url=${encodeURIComponent(originalUrl)}&json=1`
-    );
-    if (!res.ok) return null;
-    const data = res.json();
-    return data?.result?.iframe_src || data?.result?.redirect_target || null;
+    const resolved = await resolveEmbed(originalUrl);
+    return resolved.iframe_src || resolved.video_url || null;
   } catch {
     return null;
   }
 }
 
-async function scrapeIframeServers(html) {
+async function scrapeIframeServers(html, pageUrl = '') {
   const iframes = extractHtmlElements(html, 'iframe', { includeAncestors: true });
   const iframeMap = new Map();
   for (const iframe of iframes) {
     const option = iframe.ancestors.find(ancestor => /options-(\d+)/i.test(ancestor.attrs.id || ''));
     const id = option?.attrs.id?.match(/options-(\d+)/i)?.[1];
-    const src = iframe.attrs.src || iframe.attrs['data-src'] || iframe.attrs['data-lazy-src'];
+    // Clean entity-encoded srcs and resolve relative ones, otherwise the embed
+    // lookup (and the player) receives an unusable URL.
+    const src = absolutizeUrl(
+      iframe.attrs.src || iframe.attrs['data-src'] || iframe.attrs['data-lazy-src'],
+      pageUrl
+    );
     if (id && src) iframeMap.set(id, src);
   }
 
@@ -295,9 +305,9 @@ async function scrapeIframeServers(html) {
   }));
 }
 
-async function scrapeServers(html) {
-  const iframeServers = await scrapeIframeServers(html);
-  return iframeServers.length ? iframeServers : scrapeDownloadServers(html);
+async function scrapeServers(html, pageUrl = '') {
+  const iframeServers = await scrapeIframeServers(html, pageUrl);
+  return iframeServers.length ? iframeServers : scrapeDownloadServers(html, pageUrl);
 }
 
 function scrapeSeriesTerms(html, kind) {
@@ -362,10 +372,11 @@ export default async function handler(request) {
     if (!slug) return json({ success: false, error: 'Parameter "slug" is required.' }, 400);
 
     const { html, baseUrl } = await fetchPage(`/episode/${slug}/`);
+    const pageUrl = `${baseUrl}/episode/${slug}/`;
     const episodeInfo = scrapeEpisodeInfo(html, slug);
     const seasons = scrapeSeasons(html);
     const episodes = scrapeEpisodes(html);
-    const servers = await scrapeServers(html);
+    const servers = await scrapeServers(html, pageUrl);
     const needsSeriesMetadata = !episodeInfo.categories.length || !episodeInfo.cast.length || !seasons.length;
     const seriesMetadata = needsSeriesMetadata
       ? await fetchRelatedSeriesMetadata(html, episodeInfo.seriesTitle)
