@@ -90,11 +90,106 @@ test('handles CORS preflight and rejects non-GET methods', async () => {
   assert.equal(post.status, 405);
 });
 
-test('returns 400 for missing or invalid url parameters', async () => {
+test('returns 400 for missing or unresolvable url parameters', async () => {
   const missing = await embedHandler(new Request('https://api.example/api/embed'));
   assert.equal(missing.status, 400);
 
-  const invalid = await embedHandler(new Request('https://api.example/api/embed?url=not-a-url'));
+  // A bare scheme with no host can never resolve — still a 400.
+  const invalid = await embedHandler(new Request('https://api.example/api/embed?url=http%3A%2F%2F'));
   assert.equal(invalid.status, 400);
-  assert.match((await invalid.json()).error, /absolute URL/);
+  assert.match((await invalid.json()).error, /could not be resolved/);
+});
+
+test('treats plain paths as site-relative instead of rejecting them', async () => {
+  const mock = mockFetch({ 'tooniboy.xyz': '<html><body><p>page</p></body></html>' });
+  try {
+    const response = await embedHandler(new Request('https://api.example/api/embed?url=not-a-url&json=1'));
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.resolved_url, 'https://tooniboy.xyz/not-a-url');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('follows nested embed chains until it finds direct media', async () => {
+  const pages = {
+    'https://start.example/1': '<html><body><iframe src="//embed.example/2"></iframe></body></html>',
+    'https://embed.example/2': '<html><body><iframe src="/3"></iframe></body></html>',
+    'https://embed.example/3': '<html><body><script>var v = { file: "https://cdn.example/final/video.mp4" };</script></body></html>',
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    return pages[url] ? new Response(pages[url], { status: 200 }) : new Response('nf', { status: 404 });
+  };
+  try {
+    const response = await embedHandler(new Request(
+      'https://api.example/api/embed?url=https%3A%2F%2Fstart.example%2F1&json=1'
+    ));
+    const body = await response.json();
+    // First-hop player iframe is preserved…
+    assert.equal(body.result.iframe_src, 'https://embed.example/2');
+    // …but the playable target comes from the deepest page in the chain.
+    assert.equal(body.result.video_url, 'https://cdn.example/final/video.mp4');
+    assert.deepEqual(body.result.media_urls, ['https://cdn.example/final/video.mp4']);
+    assert.equal(body.result.redirect_target, 'https://cdn.example/final/video.mp4');
+    // Top-level aliases mirror result so consumers need not dig into nested JSON.
+    assert.equal(body.video_url, 'https://cdn.example/final/video.mp4');
+    assert.equal(body.redirect_target, body.result.redirect_target);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('does not loop on self-referencing embed chains', async () => {
+  const page = '<html><body><iframe src="https://loop.example/self"></iframe></body></html>';
+  const originalFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async () => {
+    fetches += 1;
+    return new Response(page, { status: 200 });
+  };
+  try {
+    const response = await embedHandler(new Request(
+      'https://api.example/api/embed?url=https%3A%2F%2Floop.example%2Fself&json=1'
+    ));
+    const body = await response.json();
+    assert.equal(fetches, 1);
+    assert.equal(body.result.redirect_target, 'https://loop.example/self');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('prefers direct media over a wrapper iframe for redirects', async () => {
+  const html = `<html><body>
+    <iframe src="https://embed.example/player"></iframe>
+    <script>var f = { file: "https://cdn.example/direct.mp4" };</script>
+  </body></html>`;
+  const mock = mockFetch({ 'embed.example': html });
+  try {
+    const response = await embedHandler(new Request(
+      'https://api.example/api/embed?url=https%3A%2F%2Fembed.example%2Fw'
+    ));
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), 'https://cdn.example/direct.mp4');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('accepts relative url parameters resolved against the configured site', async () => {
+  const mock = mockFetch({ 'tooniboy.xyz': lazyIframeHtml });
+  try {
+    const response = await embedHandler(new Request(
+      'https://api.example/api/embed?url=%2Fembed%2Fx&json=1'
+    ));
+    const body = await response.json();
+    assert.equal(body.resolved_url, 'https://tooniboy.xyz/embed/x');
+    assert.ok(mock.requested.includes('https://tooniboy.xyz/embed/x'));
+    assert.equal(body.result.iframe_src, 'https://cdn.example/embed/abc?token=1&lang=en');
+  } finally {
+    mock.restore();
+  }
 });
