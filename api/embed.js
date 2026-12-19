@@ -55,11 +55,13 @@ export default async function handler(req) {
         resolved_url: fullUrl,
         // Playable targets, also mirrored at the top level for consumers that
         // do not want to dig into `result`. Every URL is absolute.
+        status:           resolved.status, // resolved | no-media | dead | unreachable
         iframe_src:      resolved.iframe_src,
         video_url:       resolved.video_url,
         media_urls:      resolved.media_urls,
         redirect_target: resolved.redirect_target,
         result:       {
+          status:           resolved.status,
           iframe_src:      resolved.iframe_src,
           video_url:       resolved.video_url,
           media_urls:      resolved.media_urls,

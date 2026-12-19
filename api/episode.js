@@ -245,6 +245,7 @@ function scrapeDownloadServers(html, pageUrl = '') {
       quality,
       originalSrc: absoluteSrc,
       src: absoluteSrc,
+      status: 'direct',
     });
   }
   return servers;
@@ -258,14 +259,21 @@ function scrapeDownloadServers(html, pageUrl = '') {
  * always 404'd and players were handed the raw wrapper page. The shared
  * resolver now does the work directly against the embed host, following
  * nested wrapper pages until it finds streamable media.
+ *
+ * Returns `{ src, status }` — `status` tells consumers whether the server is
+ * actually playable ('resolved') or a dead/gutted host ('dead'/'no-media'/
+ * 'unreachable') so they can skip it instead of failing at playback time.
  */
 async function fetchEmbedUrl(originalUrl) {
   try {
     const resolved = await resolveEmbed(originalUrl);
     // Direct media first — players can play a stream, not a wrapper page.
-    return resolved.video_url || resolved.iframe_src || null;
+    return {
+      src: resolved.video_url || resolved.iframe_src || null,
+      status: resolved.status,
+    };
   } catch {
-    return null;
+    return { src: null, status: 'unreachable' };
   }
 }
 
@@ -302,12 +310,13 @@ async function scrapeIframeServers(html, pageUrl = '') {
       originalSrc: iframeMap.get(key) || '',
     }];
   });
-  const srcs = await Promise.all(serverData.map(server =>
+  const resolved = await Promise.all(serverData.map(server =>
     server.originalSrc ? fetchEmbedUrl(server.originalSrc) : Promise.resolve(null)
   ));
   return serverData.map((server, index) => ({
     ...server,
-    src: srcs[index] || server.originalSrc,
+    src: resolved[index]?.src || server.originalSrc,
+    status: resolved[index]?.status ?? 'no-media',
   }));
 }
 
