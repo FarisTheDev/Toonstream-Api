@@ -37,3 +37,30 @@ test('home endpoint populates current heading-based episode, series, movie, and 
     globalThis.fetch = originalFetch;
   }
 });
+
+const featuredHtml = `<html><body>
+  <div class="gs_logo_single--wrapper">
+    <img data-src="/public/img/slider/Naruto.png" alt="Naruto">
+    <a href="/s?q=naruto"></a>
+  </div>
+  <section><h3>Latest Series</h3><ul><li id="post-101" class="type-series"><article>
+    <h2 class="entry-title">Classroom of the Elite</h2><span>TMDB 8.459</span>
+    <img alt="Classroom of the Elite" src="https://image.tmdb.org/t/p/w780/series.jpg">
+    <a href="/series/classroom-of-the-elite-hindi-dub">View Series</a>
+  </article></li></ul></section>
+</body></html>`;
+
+test('featured images and search links are returned as absolute URLs', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(featuredHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+  try {
+    const response = await homeHandler(new Request('https://api.example/home'));
+    const body = await response.json();
+    assert.equal(body.success, true);
+    assert.equal(body.data.featured[0].title, 'Naruto');
+    assert.equal(body.data.featured[0].image, 'https://tooniboy.xyz/public/img/slider/Naruto.png');
+    assert.equal(body.data.featured[0].searchUrl, 'https://tooniboy.xyz/s?q=naruto');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

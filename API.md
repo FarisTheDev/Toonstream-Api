@@ -633,13 +633,20 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
     "trtype": null
   },
   "resolved_url": "https://embed.example/x?id=1",
+  "status": "resolved",  // resolved | no-media | dead | unreachable
   "iframe_src": "https://cdn.example/player/abc",   // first player iframe, or null
   "video_url": "https://cdn.example/stream.mp4",    // best direct media, or null
   "media_urls": ["https://cdn.example/stream.mp4"], // all media URLs found (absolute)
   "redirect_target": "https://cdn.example/stream.mp4",
-  "result": { /* same four fields, kept for compatibility */ }
+  "result": { /* same five fields, kept for compatibility */ }
 }
 ```
+
+`status` lets consumers skip servers that cannot play: **`resolved`** (direct
+media found), **`no-media`** (page loaded but nothing streamable — typically
+JS-only players), **`dead`** (the page says the video is expired/removed or the
+domain is parked/for sale), **`unreachable`** (host did not respond). Episode
+servers carry the same `status` per server (`direct` for download links).
 
 Without `json=1` the response is a **302 redirect** to `redirect_target`
 (direct media first — what players can actually play — else the player iframe,

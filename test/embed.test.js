@@ -193,3 +193,44 @@ test('accepts relative url parameters resolved against the configured site', asy
     mock.restore();
   }
 });
+
+test('flags dead/gutted pages with a dead status for consumers to skip', async () => {
+  const deadPage = '<html><body><h1>This scene is no longer here.</h1><p>The video may have expired or been removed.</p></body></html>';
+  const mock = mockFetch({ 'embed.example': deadPage });
+  try {
+    const response = await embedHandler(new Request(
+      'https://api.example/api/embed?url=https%3A%2F%2Fembed.example%2Fgone&json=1'
+    ));
+    const body = await response.json();
+    assert.equal(body.status, 'dead');
+    assert.equal(body.result.status, 'dead');
+    assert.equal(body.video_url, null);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('reports resolved and no-media statuses distinctly', async () => {
+  const mediaPage = '<html><body><script>var f = { file: "https://cdn.example/ok.mp4" };</script></body></html>';
+  const emptyPage = '<html><body><p>player loading…</p></body></html>';
+
+  let mock = mockFetch({ 'embed.example': mediaPage });
+  try {
+    const body = await (await embedHandler(new Request(
+      'https://api.example/api/embed?url=https%3A%2F%2Fembed.example%2Fok&json=1'
+    ))).json();
+    assert.equal(body.status, 'resolved');
+  } finally {
+    mock.restore();
+  }
+
+  mock = mockFetch({ 'embed.example': emptyPage });
+  try {
+    const body = await (await embedHandler(new Request(
+      'https://api.example/api/embed?url=https%3A%2F%2Fembed.example%2Fempty&json=1'
+    ))).json();
+    assert.equal(body.status, 'no-media');
+  } finally {
+    mock.restore();
+  }
+});
