@@ -31,6 +31,8 @@ test('resolves lazy, protocol-relative, entity-encoded iframe srcs to absolute U
     assert.equal(body.resolved_url, 'https://embed.example/w/x');
     assert.equal(body.result.iframe_src, 'https://cdn.example/embed/abc?token=1&lang=en');
     assert.equal(body.result.redirect_target, 'https://cdn.example/embed/abc?token=1&lang=en');
+    // No direct media — nothing for the stream proxy to serve.
+    assert.equal(body.stream_url, null);
   } finally {
     mock.restore();
   }
@@ -63,6 +65,10 @@ test('falls back to direct media URLs when the page has no iframe', async () => 
     assert.equal(body.result.iframe_src, null);
     assert.equal(body.result.video_url, 'https://cdn.example/video/stream.mp4');
     assert.equal(body.result.redirect_target, 'https://cdn.example/video/stream.mp4');
+    // stream_url points players at the CORS media proxy.
+    const expectedStreamUrl = `https://api.example/api/stream?url=${encodeURIComponent('https://cdn.example/video/stream.mp4')}`;
+    assert.equal(body.stream_url, expectedStreamUrl);
+    assert.equal(body.result.stream_url, expectedStreamUrl);
   } finally {
     mock.restore();
   }

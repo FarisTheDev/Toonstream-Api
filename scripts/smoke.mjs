@@ -129,6 +129,7 @@ async function main() {
 
   // 6) Episode detail → servers
   let serverSrc = null;
+  let serverStreamUrl = null;
   if (episodeUrl) {
     const slug = slugFromUrl(episodeUrl, 'episode');
     const { body } = await get(`/episode/${encodeURIComponent(slug)}`);
@@ -140,12 +141,14 @@ async function main() {
         'episode servers'
       );
       serverSrc = servers[0]?.src || null;
+      serverStreamUrl = servers[0]?.streamUrl || null;
     } else {
       record('FAIL', 'GET /episode/:slug', body?.error || 'request failed');
     }
   }
 
   // 7) Embed resolution — the make-or-break step for playback
+  let embedMedia = null;
   {
     let embedUrl = null;
     if (!serverSrc) {
@@ -162,6 +165,7 @@ async function main() {
       const { res, body } = await get(embedUrl.replace(base, ''));
       const result = body?.result || {};
       const playable = result.video_url || result.redirect_target;
+      embedMedia = result.video_url || null;
       if (body && playable && isAbsolute(playable)) {
         record('PASS', 'embed resolution', `playable → ${playable}`);
       } else {
@@ -169,7 +173,7 @@ async function main() {
       }
       if (body) {
         checkAbsoluteUrls(
-          { iframe_src: result.iframe_src, video_url: result.video_url, redirect_target: result.redirect_target, media_urls: result.media_urls },
+          { iframe_src: result.iframe_src, video_url: result.video_url, stream_url: result.stream_url, redirect_target: result.redirect_target, media_urls: result.media_urls },
           'embed result'
         );
       }
@@ -187,6 +191,37 @@ async function main() {
           record('WARN', 'media HEAD probe', error.message);
         }
       }
+    }
+  }
+
+  // 8) CORS stream proxy — the thing that makes hls.js able to play
+  {
+    const missing = await get('/api/stream');
+    if (missing.res.status === 400) {
+      record('PASS', 'stream proxy validation', 'missing url → 400');
+    } else {
+      record('FAIL', 'stream proxy validation', `expected 400, got ${missing.res.status}`);
+    }
+    const streamTarget = serverStreamUrl
+      ? serverStreamUrl.replace(`${base}/api/stream?url=`, '')
+      : null;
+    const target = streamTarget ? decodeURIComponent(streamTarget) : (embedMedia || null);
+    if (target && looksLikeMedia(target)) {
+      try {
+        const proxied = await get(`/api/stream?url=${encodeURIComponent(target)}`);
+        const cors = proxied.res.headers.get('access-control-allow-origin');
+        record(cors === '*' ? 'PASS' : 'FAIL', 'stream proxy CORS', cors || 'header missing');
+        if (proxied.res.ok && /\.m3u8(?:$|[?#])/i.test(target)) {
+          const rewritten = proxied.text.includes('/api/stream?url=');
+          record(rewritten ? 'PASS' : 'WARN', 'stream proxy manifest rewrite', rewritten ? 'URIs routed through proxy' : 'no rewritten URIs found');
+        } else if (!proxied.res.ok) {
+          record('WARN', 'stream proxy fetch', `HTTP ${proxied.res.status} on upstream media`);
+        }
+      } catch (error) {
+        record('WARN', 'stream proxy fetch', error.message);
+      }
+    } else {
+      record('WARN', 'stream proxy playback', 'no resolved media URL to proxy');
     }
   }
 

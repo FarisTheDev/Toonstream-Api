@@ -2,7 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { json, guardMethod } from '../lib/helper.js';
-import { resolveEmbed } from '../lib/embed.js';
+import { resolveEmbed, streamProxyUrl } from '../lib/embed.js';
 import { BASE_URL } from '../src/config.js';
 
 function normalizeUrl(input) {
@@ -47,7 +47,12 @@ export default async function handler(req) {
     if (trtype) urlObj.searchParams.set('trtype', trtype);
 
     const fullUrl = urlObj.toString();
-    const resolved = await resolveEmbed(fullUrl);
+    // Stay inside the serverless wall-clock limit: resolve hops are time-boxed
+    // so the handler answers with what it has instead of hitting the platform
+    // limit and returning a non-CORS error page.
+    const resolved = await resolveEmbed(fullUrl, { timeoutMs: 20_000, fetchTimeoutMs: 10_000 });
+    const apiBase = new URL(req.url).origin;
+    const streamUrl = resolved.video_url ? streamProxyUrl(resolved.video_url, apiBase) : null;
 
     if (wantJson) {
       return json({
@@ -58,12 +63,16 @@ export default async function handler(req) {
         status:           resolved.status, // resolved | no-media | dead | unreachable
         iframe_src:      resolved.iframe_src,
         video_url:       resolved.video_url,
+        // CORS-safe playback URL for video_url — route hls.js / players to
+        // this instead of the raw stream host (which often has no CORS).
+        stream_url:      streamUrl,
         media_urls:      resolved.media_urls,
         redirect_target: resolved.redirect_target,
         result:       {
           status:           resolved.status,
           iframe_src:      resolved.iframe_src,
           video_url:       resolved.video_url,
+          stream_url:      streamUrl,
           media_urls:      resolved.media_urls,
           redirect_target: resolved.redirect_target,
         },

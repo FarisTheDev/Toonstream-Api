@@ -153,6 +153,11 @@ test('episode servers resolve embeds against the embed host, not the scraped sit
     // playable stream, not the wrapper page.
     assert.equal(body.data.servers[0].originalSrc, 'https://embed.example/e/1?tok=a&lang=en');
     assert.equal(body.data.servers[0].src, 'https://cdn.example/master.m3u8');
+    // streamUrl routes players through the CORS media proxy for HLS playback.
+    assert.equal(
+      body.data.servers[0].streamUrl,
+      `https://api.example/api/stream?url=${encodeURIComponent('https://cdn.example/master.m3u8')}`
+    );
 
     // Regression guard: the handler used to call the *scraped site's*
     // /api/embed (tooniboy.xyz), which does not exist — resolution always

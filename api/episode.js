@@ -12,7 +12,7 @@ import {
   json,
   guardMethod,
 } from '../lib/helper.js';
-import { resolveEmbed } from '../lib/embed.js';
+import { resolveEmbed, streamProxyUrl } from '../lib/embed.js';
 
 const LANGUAGES = [
   ['English', /\b(?:english|eng)\b/i],
@@ -246,6 +246,7 @@ function scrapeDownloadServers(html, pageUrl = '') {
       originalSrc: absoluteSrc,
       src: absoluteSrc,
       status: 'direct',
+      streamUrl: null,
     });
   }
   return servers;
@@ -264,20 +265,32 @@ function scrapeDownloadServers(html, pageUrl = '') {
  * actually playable ('resolved') or a dead/gutted host ('dead'/'no-media'/
  * 'unreachable') so they can skip it instead of failing at playback time.
  */
+// Per-server resolution budget: hard ceiling so one slow embed host cannot
+// push the whole episode handler past the serverless wall-clock limit.
+const EMBED_DEADLINE_MS = 12_000;
+
+function withDeadline(promise, ms, fallback) {
+  return Promise.race([
+    promise,
+    new Promise(resolve => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
+
 async function fetchEmbedUrl(originalUrl) {
   try {
-    const resolved = await resolveEmbed(originalUrl);
+    const resolved = await resolveEmbed(originalUrl, { timeoutMs: 10_000, fetchTimeoutMs: 8_000 });
     // Direct media first — players can play a stream, not a wrapper page.
     return {
       src: resolved.video_url || resolved.iframe_src || null,
       status: resolved.status,
+      videoUrl: resolved.video_url || null,
     };
   } catch {
-    return { src: null, status: 'unreachable' };
+    return { src: null, status: 'unreachable', videoUrl: null };
   }
 }
 
-async function scrapeIframeServers(html, pageUrl = '') {
+async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
   const iframes = extractHtmlElements(html, 'iframe', { includeAncestors: true });
   const iframeMap = new Map();
   for (const iframe of iframes) {
@@ -311,17 +324,22 @@ async function scrapeIframeServers(html, pageUrl = '') {
     }];
   });
   const resolved = await Promise.all(serverData.map(server =>
-    server.originalSrc ? fetchEmbedUrl(server.originalSrc) : Promise.resolve(null)
+    server.originalSrc
+      ? withDeadline(fetchEmbedUrl(server.originalSrc), EMBED_DEADLINE_MS, { src: null, status: 'timeout', videoUrl: null })
+      : Promise.resolve(null)
   ));
   return serverData.map((server, index) => ({
     ...server,
     src: resolved[index]?.src || server.originalSrc,
     status: resolved[index]?.status ?? 'no-media',
+    // CORS-safe playback URL for the resolved media (null unless direct
+    // media was found) — route hls.js / players through /api/stream.
+    streamUrl: resolved[index]?.videoUrl ? streamProxyUrl(resolved[index].videoUrl, apiBase) : null,
   }));
 }
 
-async function scrapeServers(html, pageUrl = '') {
-  const iframeServers = await scrapeIframeServers(html, pageUrl);
+async function scrapeServers(html, pageUrl = '', apiBase = '') {
+  const iframeServers = await scrapeIframeServers(html, pageUrl, apiBase);
   return iframeServers.length ? iframeServers : scrapeDownloadServers(html, pageUrl);
 }
 
@@ -388,10 +406,11 @@ export default async function handler(request) {
 
     const { html, baseUrl } = await fetchPage(`/episode/${slug}/`);
     const pageUrl = `${baseUrl}/episode/${slug}/`;
+    const apiBase = new URL(request.url).origin;
     const episodeInfo = scrapeEpisodeInfo(html, slug);
     const seasons = scrapeSeasons(html);
     const episodes = scrapeEpisodes(html);
-    const servers = await scrapeServers(html, pageUrl);
+    const servers = await scrapeServers(html, pageUrl, apiBase);
     const needsSeriesMetadata = !episodeInfo.categories.length || !episodeInfo.cast.length || !seasons.length;
     const seriesMetadata = needsSeriesMetadata
       ? await fetchRelatedSeriesMetadata(html, episodeInfo.seriesTitle)

@@ -29,6 +29,7 @@ A scraping/metadata API for a cartoon & anime streaming site. It is deployed as 
   - [`GET /category/:path*`](#get--categorypath) — category listing
   - [`GET /api/catalog`](#get--apicatalog) — series/movies catalog
   - [`GET /api/embed`](#get--apiembed) — embed/iframe resolver
+  - [`GET /api/stream`](#get--apistream) — CORS media/HLS proxy
   - [`GET /api/scrape`](#get--apiscrape) — page chrome (menu/footer/schedule…)
   - [`GET /api/extra`](#get--apiextra) — extended page chrome
   - [`GET /api/s_movies`](#get--apis_movies) — scrape a category URL
@@ -317,7 +318,9 @@ curl https://<your-host>/episode/one-piece-1x1
         "targetId": "options-1",
         "isActive": true,
         "originalSrc": "https://embed.example/…",
-        "src": "https://…/embed-resolved"   // resolved embed URL (falls back to originalSrc)
+        "src": "https://…/embed-resolved",  // resolved embed URL (falls back to originalSrc)
+        "status": "resolved",               // resolved | no-media | dead | unreachable | timeout | direct
+        "streamUrl": "https://<your-host>/api/stream?url=…"  // CORS-safe media proxy URL, or null
       }
     ],
     "seriesSlug": "one-piece"     // only when resolved from the parent series
@@ -331,7 +334,14 @@ curl https://<your-host>/episode/one-piece-1x1
 ```
 
 When the page only exposes download links (instead of embed iframes), each server
-instead looks like: `{ serverNumber, displayNumber, name, targetId, isActive, language, languages: [], quality: "1080p", originalSrc, src }`.
+instead looks like: `{ serverNumber, displayNumber, name, targetId, isActive, language, languages: [], quality: "1080p", originalSrc, src, status: "direct", streamUrl: null }`.
+
+**Playing servers in the browser:** when `streamUrl` is set, hand it to your
+player instead of `src` — it routes through [`/api/stream`](#get-apistream) and
+is the only form that works with hls.js/fetch (raw stream hosts usually send no
+`Access-Control-Allow-Origin`). When `streamUrl` is `null`, `src` is either a
+wrapper embed page or a plain download link: try `src` in an `<iframe>`/`<video>`,
+or call [`/api/embed`](#get-apiembed) to re-resolve.
 
 ---
 
@@ -636,9 +646,10 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
   "status": "resolved",  // resolved | no-media | dead | unreachable
   "iframe_src": "https://cdn.example/player/abc",   // first player iframe, or null
   "video_url": "https://cdn.example/stream.mp4",    // best direct media, or null
+  "stream_url": "https://<your-host>/api/stream?url=https%3A%2F%2F…", // CORS-safe proxy for video_url, or null
   "media_urls": ["https://cdn.example/stream.mp4"], // all media URLs found (absolute)
   "redirect_target": "https://cdn.example/stream.mp4",
-  "result": { /* same five fields, kept for compatibility */ }
+  "result": { /* same six fields, kept for compatibility */ }
 }
 ```
 
@@ -647,12 +658,54 @@ media found), **`no-media`** (page loaded but nothing streamable — typically
 JS-only players), **`dead`** (the page says the video is expired/removed or the
 domain is parked/for sale), **`unreachable`** (host did not respond). Episode
 servers carry the same `status` per server (`direct` for download links).
+`stream_url` is the CORS-safe playback URL for `video_url` — prefer it in
+browser players (see [`/api/stream`](#get-apistream)).
 
 Without `json=1` the response is a **302 redirect** to `redirect_target`
 (direct media first — what players can actually play — else the player iframe,
 else the original page). All responses carry `Access-Control-Allow-Origin: *`,
 so browser players can call this endpoint directly; `OPTIONS` is answered for
 CORS preflight.
+
+---
+
+### `GET /api/stream`
+
+CORS media proxy — fetches a stream server-side and re-serves it with
+`Access-Control-Allow-Origin: *`, so browser players work against hosts that
+send no CORS headers. Handler: [`api/stream.js`](api/stream.js).
+
+| Param | Notes |
+|---|---|
+| `url` | **required** — absolute media URL (URL-encoded): `.m3u8` / `.ts` / `.mp4` / `.m4s` / `.aac` / `.mp3` / `.vtt` / … |
+
+HLS manifests (`.m3u8`) are **rewritten**: every URI inside — segment lines,
+variant playlists, and `URI="…"` attributes on `#EXT-X-KEY` / `#EXT-X-MAP` /
+`#EXT-X-MEDIA` — is rewritten to route back through `/api/stream`, so the whole
+tree (segments, keys, subtitles) loads cross-origin once playback starts here.
+Binary media (`.ts`/`.mp4`/…) is streamed through unchanged; request `Range`
+headers are forwarded so seeking works. Typical use:
+
+```bash
+# play an HLS master through the proxy (rewritten + CORS)
+curl "https://<your-host>/api/stream?url=https%3A%2F%2Fcdn.example%2Fhls%2Fmaster.m3u8%3Ft%3D1"
+```
+
+```js
+// hls.js — start from the proxied manifest
+hls.loadSource(`${API_BASE}/api/stream?url=${encodeURIComponent(m3u8Url)}`);
+hls.attachMedia(video);
+// plain <video> mp4 — same proxy works
+video.src = `${API_BASE}/api/stream?url=${encodeURIComponent(mp4Url)}`;
+```
+
+The `stream_url` / `streamUrl` fields on [`/api/embed`](#get-apiembed) and
+episode servers are pre-built URLs of exactly this form.
+
+Rails (this is not an open proxy): http(s) only, no embedded credentials,
+loopback/private/link-local/metadata hosts are rejected (SSRF guard), and the
+target must look like a media resource (`.m3u8/.ts/.mp4/…` extension or an
+`/hls/manifest/playlist` path) — arbitrary HTML pages return `400`.
 
 ---
 

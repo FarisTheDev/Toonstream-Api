@@ -56,6 +56,7 @@ vercel            # deploy
 | `GET /api/scrape?section=menu\|footer\|schedule\|4\|5` | Structural data |
 | `GET /api/extra?section=...` | Extended structural data |
 | `GET /api/embed?url=...` | Resolve embed iframe URL |
+| `GET /api/stream?url=...` | CORS media/HLS proxy (rewrites m3u8 trees) |
 | `GET /api/s_movies?url=...` | Scrape any movie list URL |
 
 ---
