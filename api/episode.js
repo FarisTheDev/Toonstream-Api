@@ -229,6 +229,10 @@ function scrapeDownloadServers(html, pageUrl = '') {
     const quality = label.match(/\b(2160p|1080p|720p|480p|360p|4k|8k|uhd|fhd|hd|sd)\b/i)?.[1] || '';
     const languages = detectedLanguages(label);
     if (seen.has(link.attrs.href)) continue;
+    // Skip hrefs that cannot be resolved to an absolute URL — leaking raw or
+    // relative values here makes players fail at playback time.
+    const absoluteSrc = absolutizeUrl(link.attrs.href, pageUrl);
+    if (!absoluteSrc) continue;
     seen.add(link.attrs.href);
     servers.push({
       serverNumber: displayNumber,
@@ -239,8 +243,8 @@ function scrapeDownloadServers(html, pageUrl = '') {
       language: languages.join(', '),
       languages,
       quality,
-      originalSrc: absolutizeUrl(link.attrs.href, pageUrl) || link.attrs.href,
-      src: absolutizeUrl(link.attrs.href, pageUrl) || link.attrs.href,
+      originalSrc: absoluteSrc,
+      src: absoluteSrc,
     });
   }
   return servers;
@@ -252,12 +256,14 @@ function scrapeDownloadServers(html, pageUrl = '') {
  * NOTE: this used to call `${upstream-site}/api/embed` over HTTP — the *scraped
  * site's* origin (via getBaseUrl()), not this API's own host — so resolution
  * always 404'd and players were handed the raw wrapper page. The shared
- * resolver now does the work directly against the embed host.
+ * resolver now does the work directly against the embed host, following
+ * nested wrapper pages until it finds streamable media.
  */
 async function fetchEmbedUrl(originalUrl) {
   try {
     const resolved = await resolveEmbed(originalUrl);
-    return resolved.iframe_src || resolved.video_url || null;
+    // Direct media first — players can play a stream, not a wrapper page.
+    return resolved.video_url || resolved.iframe_src || null;
   } catch {
     return null;
   }

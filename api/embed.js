@@ -3,6 +3,7 @@ export const config = { runtime: 'edge' };
 
 import { json, guardMethod } from '../lib/helper.js';
 import { resolveEmbed } from '../lib/embed.js';
+import { BASE_URL } from '../src/config.js';
 
 function normalizeUrl(input) {
   return input.replace(/&#038;|&amp;/gi, '&').replace(/&#x3D;|&#61;/gi, '=');
@@ -31,7 +32,13 @@ export default async function handler(req) {
     try {
       urlObj = new URL(decodedUrl);
     } catch {
-      return json({ success: false, error: 'Invalid url parameter — expected an absolute URL.' }, 400);
+      // Relative embed paths are resolved against the configured site so
+      // consumers can pass upstream paths straight through.
+      try {
+        urlObj = new URL(decodedUrl, `${BASE_URL}/`);
+      } catch {
+        return json({ success: false, error: 'Invalid url parameter — could not be resolved to a URL.' }, 400);
+      }
     }
 
     const trid   = searchParams.get('trid')   || urlObj.searchParams.get('trid');
@@ -46,6 +53,12 @@ export default async function handler(req) {
       return json({
         parsed:       { original_url: rawUrl, cleaned_url: decodedUrl, trid, trtype },
         resolved_url: fullUrl,
+        // Playable targets, also mirrored at the top level for consumers that
+        // do not want to dig into `result`. Every URL is absolute.
+        iframe_src:      resolved.iframe_src,
+        video_url:       resolved.video_url,
+        media_urls:      resolved.media_urls,
+        redirect_target: resolved.redirect_target,
         result:       {
           iframe_src:      resolved.iframe_src,
           video_url:       resolved.video_url,

@@ -80,15 +80,18 @@ function scrapeVideoOptions(html, apiBase, pageUrl = '') {
     const attr = tag.match(/\b(?:src|data-src|data-lazy-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
     const raw = attr?.[1] ?? attr?.[2] ?? attr?.[3] ?? '';
     // Clean entities and resolve relative URLs before wrapping in /api/embed —
-    // raw values here are what used to make players refuse the stream.
-    const cleaned = absolutizeUrl(raw, pageUrl) || raw.trim();
+    // raw values here are what used to make players refuse the stream. Frames
+    // whose src cannot be resolved are dropped rather than leaking relative
+    // URLs to consumers.
+    const cleaned = absolutizeUrl(raw, pageUrl);
+    if (!cleaned) return null;
     return {
       optionId:    m[1],
       active:      m[2].includes('on'),
       originalSrc: cleaned,
-      src:         cleaned ? `${apiBase}/api/embed?url=${encodeURIComponent(cleaned)}` : null,
+      src:         `${apiBase}/api/embed?url=${encodeURIComponent(cleaned)}`,
     };
-  }).filter(frame => frame.src);
+  }).filter(Boolean);
 
   return { languages, servers, iframes };
 }
