@@ -13,6 +13,7 @@ upstream page with browser-like headers, parses the HTML, and returns JSON.
 | **CORS** | every response carries `Access-Control-Allow-Origin: *` |
 | **Caching** | `200` → `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`; errors → `no-store` |
 | **Limits** | 1024 MB / 60 s per function (`vercel.json`); page fetches time out after 30 s (10 s per embed hop, 25 s for the stream proxy) |
+| **Anti-bot** | browser-faithful headers, `Referer`/`Origin` chains across embed hops, per-host cookie persistence, Cloudflare/challenge classification, and one automatic bypass retry in `/api/stream` |
 | **Auth** | none — the API is open |
 
 ---
@@ -489,6 +490,7 @@ curl https://<your-host>/episode/one-piece-1x1
 | status | meaning |
 |---|---|
 | `resolved` | embed chain resolved to direct media (`src` is playable) |
+| `blocked` | anti-bot wall (Cloudflare/captcha/bot check) refused the embed host |
 | `no-media` | page loaded but exposes nothing streamable (typically JS-only players) |
 | `dead` | host says the video is expired/removed, or the domain is parked |
 | `unreachable` | embed host did not respond |
@@ -762,6 +764,7 @@ Resolves an embed/hosting page to its actual playable URL. Handler:
 |---|---|
 | `url` | **required** — the embed page URL (URL-encoded). Absolute, protocol-relative, or site-relative (resolved against `BASE_URL`). |
 | `json` | `1` to get JSON instead of a `302` redirect |
+| `referer` | optional — player/source page sent as `Referer` on the first hop (hotlink-protected embed hosts check it) |
 | `trid`, `trtype` | optional; forwarded onto the resolved URL (also read from `url`'s own query) |
 
 Missing `url` → `400`; unresolvable URL → `400`.
@@ -772,6 +775,13 @@ media URLs (`.mp4`/`.m3u8` in inline `file`/`sources` entries), and **nested
 embed chains** — when the first iframe is itself another wrapper page it is
 followed until streamable media is found (time-boxed: 20 s total, 10 s per
 fetch). All emitted URLs are absolute.
+
+**Anti-bot behaviour:** every hop sends browser-faithful headers with a
+`Referer` chain (later hops referer their parent page) and accurate
+`Sec-Fetch-*` context; `Set-Cookie` values are persisted per host and replayed
+on later hops. If a host answers with a Cloudflare/captcha/bot wall, the
+resolution reports `status: "blocked"` (+ `blocked_by`) instead of a misleading
+`unreachable`.
 
 ```bash
 # machine-readable
@@ -791,7 +801,8 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
     "trtype": null
   },
   "resolved_url": "https://embed.example/x?id=1",
-  "status": "resolved",  // resolved | no-media | dead | unreachable
+  "status": "resolved",  // resolved | blocked | no-media | dead | unreachable
+  "blocked_by": null,    // cloudflare | challenge | bot-wall | rate-limit | null
   "iframe_src": "https://cdn.example/player/abc",   // first player iframe, or null
   "video_url": "https://cdn.example/stream.mp4",    // best direct media, or null
   "stream_url": "https://<your-host>/api/stream?url=https%3A%2F%2F…", // CORS-safe proxy, or null
@@ -802,9 +813,10 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
 ```
 
 `status` lets consumers skip servers that cannot play: **`resolved`** (direct
-media found), **`no-media`** (page loaded but nothing streamable — typically
-JS-only players), **`dead`** (video expired/removed or domain parked),
-**`unreachable`** (host did not respond).
+media found), **`blocked`** (anti-bot wall — see `blocked_by`: `cloudflare`,
+`challenge`, `bot-wall`, `rate-limit`), **`no-media`** (page loaded but nothing
+streamable — typically JS-only players), **`dead`** (video expired/removed or
+domain parked), **`unreachable`** (host did not respond).
 
 Without `json=1` the response is a **302** to `redirect_target` (direct media
 first — what players can actually play — else the player iframe, else the
@@ -821,6 +833,8 @@ send no CORS headers. Handler: [`api/stream.js`](api/stream.js).
 | Param | Notes |
 |---|---|
 | `url` | **required** — absolute media URL (URL-encoded): `.m3u8` / `.ts` / `.mp4` / `.m4s` / `.aac` / `.mp3` / `.vtt` / `.webm` / … or an `/hls/`·`manifest`·`playlist` path |
+| `referer` | optional — player/embed page sent as `Referer` (hotlink-protected hosts require it; the `streamUrl`s the API emits already carry the embed page) |
+| `cookie` | optional — `Cookie` header value to forward (e.g. a `cf_clearance`/session cookie). An inbound `Cookie` request header is forwarded too. |
 
 HLS manifests (`.m3u8`) are **rewritten**: every URI inside — segment lines,
 variant playlists, and `URI="…"` attributes on `#EXT-X-KEY` / `#EXT-X-MAP` /
@@ -830,6 +844,27 @@ streamed through unchanged; request `Range` headers are forwarded so seeking
 works. Relayed response headers: `Content-Type`, `Content-Length`,
 `Content-Range`, `Accept-Ranges`, `ETag`, `Last-Modified`
 (+ `Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges`).
+
+**Anti-hotlink / anti-bot handling:** requests are sent with browser-faithful
+headers (`Sec-Fetch-Dest: video`, accurate `Sec-Fetch-Site`, `Referer`,
+`Origin`, `Cookie`). If the host refuses with a challenge/bot wall, the proxy
+**retries once** with a same-origin `Referer` + `Origin` plus any cookies the
+challenge just issued. If the retry is still refused, the response is a
+structured JSON error — never challenge HTML inside a player:
+
+```jsonc
+// HTTP 403 (or the upstream 429/503)
+{
+  "success": false,
+  "status": "blocked",
+  "blockedBy": "cloudflare",        // cloudflare | challenge | bot-wall | rate-limit
+  "upstreamStatus": 403,
+  "error": "Upstream anti-bot check refused the request (cloudflare, HTTP 403). …"
+}
+```
+
+Recovery options: pass the real player page as `referer=`, attach a clearance
+cookie via `cookie=` (or a `Cookie` request header), or retry later.
 
 ```bash
 # play an HLS master through the proxy (rewritten + CORS)
@@ -859,9 +894,11 @@ failures return `502`. Manifest responses cache for 60 s, binary for 1 h.
 ```js
 const API = 'https://<your-host>';
 
-// 1. Episode → pick a server
+// 1. Episode → pick a server (skip dead/blocked ones)
 const episode = await (await fetch(`${API}/episode/one-piece-1x1`)).json();
-const server = episode.data.servers.find(s => s.status === 'resolved') ?? episode.data.servers[0];
+const server = episode.data.servers.find(s => s.status === 'resolved')
+  ?? episode.data.servers.find(s => !['dead', 'blocked'].includes(s.status))
+  ?? episode.data.servers[0];
 
 // 2a. Preferred: CORS-safe proxy URL straight into hls.js / <video>
 if (server.streamUrl) {
@@ -1020,6 +1057,7 @@ The response body is the upstream page verbatim (with its `Content-Type`), plus
 | Status | When | Body |
 |---|---|---|
 | `400` | missing/invalid parameter (`q`, `slug`, `path`, `letter`, `cast`, `url`, `type`, `page`), invalid proxy/stream target | `{"success":false,"error":"…"}` |
+| `403` | `/api/stream` refused by an upstream anti-bot wall after the automatic retry (also `429`/`503` mirrored from upstream) | `{"success":false,"status":"blocked","blockedBy":"…","error":"…"}` |
 | `404` | unknown category (`/category/…`) or cast page | `{"success":false,"error":"Category not found."}` / `"Cast page not found."` |
 | `405` | any method other than `GET`/`HEAD`/`OPTIONS` | `{"success":false,"error":"Method not allowed. Use GET."}` |
 | `500` | scrape/parse failure (message contains `HTTP <code>` when upstream failed) | `{"success":false,"error":"…"}` |

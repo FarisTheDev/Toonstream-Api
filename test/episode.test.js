@@ -153,10 +153,12 @@ test('episode servers resolve embeds against the embed host, not the scraped sit
     // playable stream, not the wrapper page.
     assert.equal(body.data.servers[0].originalSrc, 'https://embed.example/e/1?tok=a&lang=en');
     assert.equal(body.data.servers[0].src, 'https://cdn.example/master.m3u8');
-    // streamUrl routes players through the CORS media proxy for HLS playback.
+    // streamUrl routes players through the CORS media proxy for HLS playback,
+    // carrying the embed page as Referer (hotlink-protected hosts require it).
     assert.equal(
       body.data.servers[0].streamUrl,
-      `https://api.example/api/stream?url=${encodeURIComponent('https://cdn.example/master.m3u8')}`
+      `https://api.example/api/stream?url=${encodeURIComponent('https://cdn.example/master.m3u8')}` +
+      `&referer=${encodeURIComponent('https://embed.example/e/1?tok=a&lang=en')}`
     );
 
     // Regression guard: the handler used to call the *scraped site's*

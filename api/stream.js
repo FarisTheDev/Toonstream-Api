@@ -23,7 +23,12 @@
 export const config = { runtime: 'edge' };
 
 import { json, guardMethod, absolutizeUrl } from '../lib/helper.js';
-import { BROWSER_HEADERS } from '../lib/scrape.js';
+import {
+  buildRequestHeaders,
+  classifyUpstreamBlock,
+  cookieHeaderFromMap,
+  parseSetCookiePairs,
+} from '../lib/scrape.js';
 
 const PROXY_PATH = '/api/stream';
 const FETCH_TIMEOUT_MS = 25_000;
@@ -129,16 +134,97 @@ export default async function handler(request) {
       return json({ success: false, error: 'Only media URLs (m3u8/ts/mp4/m4s/…) can be proxied.' }, 400);
     }
 
-    const upstreamHeaders = { ...BROWSER_HEADERS };
-    const range = request.headers.get('range');
-    if (range) upstreamHeaders.Range = range;
+    /* ── Anti-hotlink / anti-bot context ──────────────────────────────
+     * Media hosts check Referer (hotlink protection), Origin, Sec-Fetch-*
+     * context, and cookies. Callers can supply the player page via
+     * `referer=` and a clearance/session cookie via `cookie=` (or by sending
+     * a Cookie header); otherwise we build browser-faithful defaults and,
+     * when the host still refuses, retry once with a same-origin Referer +
+     * Origin plus any cookies the challenge just issued. */
+    let referer = null;
+    const rawReferer = requestUrl.searchParams.get('referer');
+    if (rawReferer) {
+      try {
+        const parsed = new URL(rawReferer);
+        if (/^https?:$/.test(parsed.protocol)) referer = parsed.href;
+      } catch { /* ignore unparseable referer */ }
+    }
+    const cookieParam = (requestUrl.searchParams.get('cookie') || '').replace(/[\r\n]/g, '').slice(0, 4096);
+    const inboundCookie = (request.headers.get('cookie') || '').replace(/[\r\n]/g, '').slice(0, 4096);
+    let cookie = [cookieParam, inboundCookie].filter(Boolean).join('; ') || null;
 
-    const upstream = await fetch(target.href, {
+    const range = request.headers.get('range');
+    const buildHeaders = (overrides = {}) => {
+      const headers = buildRequestHeaders({
+        url: target.href,
+        referer: 'referer' in overrides ? overrides.referer : referer,
+        origin: overrides.origin,
+        cookie: 'cookie' in overrides ? overrides.cookie : (cookie || undefined),
+        dest: 'video',
+      });
+      if (range) headers.Range = range;
+      return headers;
+    };
+
+    let upstream = await fetch(target.href, {
       method: 'GET',
-      headers: upstreamHeaders,
+      headers: buildHeaders(),
       redirect: 'follow',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
+
+    // Classify anti-bot responses. Reading the body is limited to HTML
+    // error/interstitial responses — media streams stay untouched.
+    const classifyIfRelevant = async (res) => {
+      const ct = res.headers.get('content-type') || '';
+      const html = /html/i.test(ct);
+      const hardStatus = res.status >= 400;
+      if (!hardStatus && !html) return null;
+      if (hardStatus && !html && (res.headers.get('cf-mitigated') || '').toLowerCase() !== 'challenge') return null;
+      const probe = await res.clone().text().catch(() => '');
+      return classifyUpstreamBlock(res.status, ct, probe, res.headers);
+    };
+    const isHardBlock = (res, kind) => Boolean(kind) &&
+      (res.status >= 400 || (res.headers.get('cf-mitigated') || '').toLowerCase() === 'challenge');
+
+    let blockedBy = await classifyIfRelevant(upstream);
+    if (isHardBlock(upstream, blockedBy)) {
+      // Retry once, like a real player would: send a Referer + Origin (the
+      // same-origin referer most hotlink checks accept) and any cookies the
+      // challenge response just set (e.g. __cf_bm / session tokens).
+      const setCookies = typeof upstream.headers.getSetCookie === 'function'
+        ? upstream.headers.getSetCookie()
+        : [];
+      const jar = new Map();
+      if (cookie) {
+        for (const part of cookie.split(';')) {
+          const idx = part.indexOf('=');
+          if (idx > 0) jar.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+        }
+      }
+      for (const [name, value] of parseSetCookiePairs(setCookies)) jar.set(name, value);
+      const retryCookie = cookieHeaderFromMap(jar) || cookie || undefined;
+      const retryReferer = referer || `${target.origin}/`;
+
+      upstream = await fetch(target.href, {
+        method: 'GET',
+        headers: buildHeaders({ referer: retryReferer, origin: target.origin, cookie: retryCookie }),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      const retried = await classifyIfRelevant(upstream);
+      if (isHardBlock(upstream, retried)) {
+        const status = [403, 429, 503].includes(upstream.status) ? upstream.status : 403;
+        return json({
+          success: false,
+          status: 'blocked',
+          blockedBy: retried,
+          upstreamStatus: upstream.status,
+          error: `Upstream anti-bot check refused the request (${retried}, HTTP ${upstream.status}). Pass the player page as referer= and/or a clearance cookie= parameter, or retry later.`,
+        }, status);
+      }
+      blockedBy = retried;
+    }
 
     const contentType = upstream.headers.get('content-type') || '';
     const isPlaylist = PLAYLIST_RE.test(target.href) || PLAYLIST_CONTENT_TYPE_RE.test(contentType);

@@ -276,9 +276,9 @@ function withDeadline(promise, ms, fallback) {
   ]);
 }
 
-async function fetchEmbedUrl(originalUrl) {
+async function fetchEmbedUrl(originalUrl, referer = null) {
   try {
-    const resolved = await resolveEmbed(originalUrl, { timeoutMs: 10_000, fetchTimeoutMs: 8_000 });
+    const resolved = await resolveEmbed(originalUrl, { timeoutMs: 10_000, fetchTimeoutMs: 8_000, referer });
     // Direct media first — players can play a stream, not a wrapper page.
     return {
       src: resolved.video_url || resolved.iframe_src || null,
@@ -325,7 +325,9 @@ async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
   });
   const resolved = await Promise.all(serverData.map(server =>
     server.originalSrc
-      ? withDeadline(fetchEmbedUrl(server.originalSrc), EMBED_DEADLINE_MS, { src: null, status: 'timeout', videoUrl: null })
+      // The episode page is the Referer a real browser would send when it
+      // loads the embed iframe — hotlink-protected hosts check for it.
+      ? withDeadline(fetchEmbedUrl(server.originalSrc, pageUrl || null), EMBED_DEADLINE_MS, { src: null, status: 'timeout', videoUrl: null })
       : Promise.resolve(null)
   ));
   return serverData.map((server, index) => ({
@@ -334,7 +336,11 @@ async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
     status: resolved[index]?.status ?? 'no-media',
     // CORS-safe playback URL for the resolved media (null unless direct
     // media was found) — route hls.js / players through /api/stream.
-    streamUrl: resolved[index]?.videoUrl ? streamProxyUrl(resolved[index].videoUrl, apiBase) : null,
+    // The embed page is passed as Referer: it is the player page the media
+    // host expects when it enforces hotlink protection.
+    streamUrl: resolved[index]?.videoUrl
+      ? streamProxyUrl(resolved[index].videoUrl, apiBase, server.originalSrc || undefined)
+      : null,
   }));
 }
 
