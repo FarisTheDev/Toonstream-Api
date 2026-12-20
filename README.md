@@ -864,7 +864,39 @@ npm install
 npm test          # node --test (mocked HTML fixtures, no network)
 npm run serve     # run the whole API locally without Vercel (PORT=3000)
 vercel dev        # local dev server
-vercel            # deploy
+vercel            # deploy a preview
+npm run deploy:prod   # deploy production
+```
+
+### Deploying (merged code must actually ship)
+
+Merging a pull request only updates the repository. Production
+(`https://toon-stream-api.vercel.app`) is updated by **one** of these:
+
+1. **Automatic (preferred)** — `.github/workflows/deploy.yml` deploys
+   production on every push to `main`. Enable it once by adding three
+   repository secrets (Settings → Secrets and variables → Actions):
+
+   | Secret | Where to get it |
+   | --- | --- |
+   | `VERCEL_TOKEN` | <https://vercel.com/account/tokens> → Create |
+   | `VERCEL_ORG_ID` | run `vercel link` locally, read `.vercel/project.json` |
+   | `VERCEL_PROJECT_ID` | same file |
+
+   Until the secrets exist the workflow *skips* (it never fails the build).
+
+2. **Vercel Git integration** — Project → Settings → Git → make sure the repo
+   is connected and **Production Branch = `main`**, then redeploy from the
+   Deployments tab.
+
+3. **Manual from a checkout with the Vercel CLI logged in** —
+   `npm run deploy:prod`.
+
+Always confirm what production is actually serving — the response should echo
+the current upstream site in `baseUrl` (`https://tooniboy.xyz`):
+
+```bash
+curl -s https://toon-stream-api.vercel.app/home | head -c 200
 ```
 
 ### Verifying a live deployment

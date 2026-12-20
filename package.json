@@ -9,7 +9,8 @@
     "deploy": "vercel",
     "test":   "node --test",
     "serve":  "node scripts/serve.mjs",
-    "smoke":  "node scripts/smoke.mjs"
+    "smoke":  "node scripts/smoke.mjs",
+    "deploy:prod": "vercel --prod"
   },
   "engines": {
     "node": ">=18.x"
