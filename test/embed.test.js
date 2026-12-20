@@ -434,3 +434,20 @@ test('resolveEmbed follows a redirect held in a variable (vidara-style)', async 
     globalThis.fetch = originalFetch;
   }
 });
+
+// voe.sx hands non-browser clients a stock Big Buck Bunny clip. Treating it as
+// the episode would play the wrong video; the server should fall back to iframe.
+test('resolveEmbed rejects placeholder sample media', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    '<html><body><script>var src="https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4";</script></body></html>',
+    { status: 200 },
+  );
+  try {
+    const resolved = await resolveEmbed('https://voe.example/abc');
+    assert.equal(resolved.status, 'no-media');
+    assert.deepEqual(resolved.media_urls, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
