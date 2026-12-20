@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import embedHandler from '../api/embed.js';
+import { resolveEmbed, unpackPackedScripts } from '../lib/embed.js';
 
 function mockFetch(htmlByHost) {
   const requested = [];
@@ -331,4 +332,28 @@ test('reports anti-bot challenge walls as blocked instead of unreachable', async
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+// Many video hosts (JW Player / VPlayer setups) ship the m3u8 only inside a
+// Dean-Edwards-packed script. Nothing in the raw HTML matches a media pattern,
+// so those servers used to resolve to 'no-media' and the player stayed blank.
+test('resolveEmbed unpacks Dean-Edwards packed player configs to find the m3u8', async () => {
+  const packed = `eval(function(p,a,c,k,e,d){e=function(c){return(c<a?'':e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):c.toString(36))};if(!''.replace(/^/,String)){while(c--){d[e(c)]=k[c]||e(c)}k=[function(e){return d[e]}];e=function(){return'\\\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+e(c)+'\\\\b','g'),k[c])}}return p}('4.1({2:[{0:"3"}]});',62,5,'file|setup|sources|https:\\\\/\\\\/cdn30.example\\\\/hls\\\\/master.m3u8|jwplayer'.split('|'),0,{}))`;
+  const embedHtml = `<html><head><title>stream</title></head><body><div id="player"></div><script>${packed}</script></body></html>`;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(embedHtml, { status: 200 });
+  try {
+    const resolved = await resolveEmbed('https://ravok.example/video/abc123');
+    assert.equal(resolved.status, 'resolved');
+    assert.equal(resolved.video_url, 'https://cdn30.example/hls/master.m3u8');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('unpackPackedScripts leaves ordinary pages untouched', () => {
+  assert.equal(unpackPackedScripts('<html><body><iframe src="https://x.example/a"></iframe></body></html>'), '');
+  // A malformed/hostile packer is ignored rather than thrown.
+  assert.equal(unpackPackedScripts('eval(function(p,a,c,k,e,d){}'), '');
 });
