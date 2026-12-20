@@ -147,3 +147,101 @@ test('rewriteManifest keeps structure and blocked-host guard works', () => {
   assert.ok(!isBlockedHost('cdn.example'));
   assert.ok(!isBlockedHost('8.8.8.8'));
 });
+
+/* ── Anti-hotlink / anti-bot behaviour ──────────────────────────── */
+
+test('forwards referer and cookie parameters with video Sec-Fetch context', async () => {
+  const mock = mockFetch(() => new Response('videobytes', {
+    status: 200,
+    headers: { 'content-type': 'video/mp4' },
+  }));
+  try {
+    const target = 'https://cdn.example/video/file.mp4';
+    const response = await streamHandler(new Request(
+      `https://api.example/api/stream?url=${encodeURIComponent(target)}` +
+      `&referer=${encodeURIComponent('https://embed.example/e/1')}` +
+      `&cookie=${encodeURIComponent('tok=abc')}`
+    ));
+    assert.equal(response.status, 200);
+    const headers = mock.calls[0].headers;
+    assert.equal(headers.Referer, 'https://embed.example/e/1');
+    assert.equal(headers.Cookie, 'tok=abc');
+    assert.equal(headers['Sec-Fetch-Dest'], 'video');
+    assert.equal(headers['Sec-Fetch-Site'], 'cross-site');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('retries a blocked request with same-origin Referer, Origin and challenge cookies', async () => {
+  let hits = 0;
+  const mock = mockFetch(() => {
+    hits += 1;
+    if (hits === 1) {
+      return new Response('<html><head><title>Just a moment...</title></head><body>cf-chl-test</body></html>', {
+        status: 403,
+        headers: { 'content-type': 'text/html', 'server': 'cloudflare', 'set-cookie': '__cf_bm=xyz; Path=/' },
+      });
+    }
+    return new Response('videobytes', { status: 200, headers: { 'content-type': 'video/mp4' } });
+  });
+  try {
+    const target = 'https://cdn.example/video/file.mp4';
+    const response = await streamHandler(new Request(
+      `https://api.example/api/stream?url=${encodeURIComponent(target)}`
+    ));
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'videobytes');
+    assert.equal(mock.calls.length, 2, 'exactly one bypass retry');
+    const retry = mock.calls[1].headers;
+    assert.equal(retry.Referer, 'https://cdn.example/');
+    assert.equal(retry.Origin, 'https://cdn.example');
+    assert.match(retry.Cookie || '', /__cf_bm=xyz/);
+    assert.equal(retry['Sec-Fetch-Site'], 'same-origin');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('answers hard anti-bot blocks with a structured error, not challenge HTML', async () => {
+  const mock = mockFetch(() => new Response(
+    '<html><head><title>Just a moment...</title></head><body><div id="cf-chl-test"></div></body></html>',
+    { status: 403, headers: { 'content-type': 'text/html', 'server': 'cloudflare' } },
+  ));
+  try {
+    const target = 'https://cdn.example/hls/master.m3u8';
+    const response = await streamHandler(new Request(
+      `https://api.example/api/stream?url=${encodeURIComponent(target)}`
+    ));
+    assert.equal(response.status, 403);
+    const body = await response.json();
+    assert.equal(body.success, false);
+    assert.equal(body.status, 'blocked');
+    assert.equal(body.blockedBy, 'cloudflare');
+    assert.equal(body.upstreamStatus, 403);
+    assert.match(body.error, /referer=/);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(mock.calls.length, 2, 'one bypass retry was attempted');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('passes ordinary media errors through untouched (no false blocks)', async () => {
+  const mock = mockFetch(() => new Response('expired', {
+    status: 403,
+    headers: { 'content-type': 'video/mp4' },
+  }));
+  try {
+    const target = 'https://cdn.example/video/gone.mp4';
+    const response = await streamHandler(new Request(
+      `https://api.example/api/stream?url=${encodeURIComponent(target)}`
+    ));
+    // Media-shaped 403 (expired token etc.) is passthrough, not a bot wall.
+    assert.equal(response.status, 403);
+    assert.equal(await response.text(), 'expired');
+    assert.equal(mock.calls.length, 1, 'no retry for non-challenge errors');
+  } finally {
+    mock.restore();
+  }
+});

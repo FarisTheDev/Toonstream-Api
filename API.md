@@ -1,72 +1,148 @@
-# toon_stream_api — API Documentation
+# toon_stream_api — API Reference
 
-A scraping/metadata API for a cartoon & anime streaming site. It is deployed as **Vercel Edge Functions** (one function per route under `api/`), fetches pages from the configured upstream site (`src/config.js`), parses the HTML, and returns **JSON**.
+A JSON scraping/metadata API for the cartoon & anime site **tooniboy.xyz**.
+Every endpoint is a Vercel **Edge Function** under [`api/`](api/): it fetches an
+upstream page with browser-like headers, parses the HTML, and returns JSON.
 
-- **Runtime:** Vercel Edge (`export const config = { runtime: 'edge' }` in every handler)
-- **Upstream target:** `BASE_URL` in [`src/config.js`](src/config.js) (currently `https://tooniboy.xyz`)
-- **Methods:** `GET` / `HEAD` (`OPTIONS` is answered for CORS preflight; anything else → `405`)
-- **CORS:** every response carries `Access-Control-Allow-Origin: *`
-- **Caching:** `200` responses get `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`; errors get `no-store`
-- **Limits:** functions run with 1024 MB and a 60 s max duration (`vercel.json`); upstream fetches time out after 30 s (8–10 s per embed hop; 25 s for the stream proxy)
+| | |
+|---|---|
+| **Production host** | `https://toon-stream-api.vercel.app` (examples below use `https://<your-host>`) |
+| **Upstream target** | `BASE_URL` in [`src/config.js`](src/config.js) — currently `https://tooniboy.xyz` |
+| **Runtime** | Vercel Edge (`export const config = { runtime: 'edge' }` in every handler) |
+| **Methods** | `GET` / `HEAD` — `OPTIONS` answers CORS preflight, anything else → `405` |
+| **CORS** | every response carries `Access-Control-Allow-Origin: *` |
+| **Caching** | `200` → `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`; errors → `no-store` |
+| **Limits** | 1024 MB / 60 s per function (`vercel.json`); page fetches time out after 30 s (10 s per embed hop, 25 s for the stream proxy) |
+| **Anti-bot** | browser-faithful headers, `Referer`/`Origin` chains across embed hops, per-host cookie persistence, Cloudflare/challenge classification, and one automatic bypass retry in `/api/stream` |
+| **Auth** | none — the API is open |
 
 ---
 
 ## Contents
 
+- [Quick start](#quick-start)
+- [Routing](#routing)
 - [Response conventions](#response-conventions)
 - [Shared object shapes](#shared-object-shapes)
-- [Endpoints](#endpoints)
-  - [`GET /`](#get--) — site meta
-  - [`GET /home`](#get--home) — homepage
-  - [`GET /search/:query`](#get--searchquery) — search
-  - [`GET /series/:slug`](#get--seriesslug) — series detail
-  - [`GET /episode/:slug`](#get--episodeslug) — episode detail + servers
-  - [`GET /movies/:path`](#get--moviespath) — movie detail + video options
-  - [`GET /series`](#get--series) — series listing
-  - [`GET /movies`](#get--movies) — movies listing
-  - [`GET /letter/:letter`](#get--letterletter) — browse by letter
-  - [`GET /cast/:cast`](#get--castcast) — browse by cast member
-  - [`GET /category/:path*`](#get--categorypath) — category listing
-  - [`GET /api/catalog`](#get--apicatalog) — series/movies catalog
-  - [`GET /api/embed`](#get--apiembed) — embed/iframe resolver
-  - [`GET /api/stream`](#get--apistream) — CORS media/HLS proxy
-  - [`GET /api/scrape`](#get--apiscrape) — page chrome (menu/footer/schedule…)
-  - [`GET /api/extra`](#get--apiextra) — extended page chrome
-  - [`GET /api/s_movies`](#get--apis_movies) — scrape a category URL
-  - [`GET /api/proxy`](#get--apiproxy) — same-origin HTML proxy
+- [Endpoint reference](#endpoint-reference)
+  - [Content & discovery](#content--discovery)
+    - [`GET /`](#get--) — site meta
+    - [`GET /home`](#get--home) — homepage bundle
+    - [`GET /search/:query`](#get--searchquery) — search
+    - [`GET /series`](#get--series) — series listing
+    - [`GET /series/:slug`](#get--seriesslug) — series detail + episodes
+    - [`GET /episode/:slug`](#get--episodeslug) — episode detail + servers
+    - [`GET /movies`](#get--movies) — movies listing
+    - [`GET /movies/:path`](#get--moviespath) — movie detail + players
+    - [`GET /letter/:letter`](#get--letterletter) — browse A–Z
+    - [`GET /cast/:cast`](#get--castcast) — browse by cast member
+    - [`GET /category/:path*`](#get--categorypath) — category listing
+    - [`GET /api/catalog`](#get--apicatalog) — series/movies catalog
+  - [Playback](#playback)
+    - [`GET /api/embed`](#get--apiembed) — embed → playable URL resolver
+    - [`GET /api/stream`](#get--apistream) — CORS media/HLS proxy
+    - [Browser playback quickstart](#browser-playback-quickstart)
+  - [Page chrome & utilities](#page-chrome--utilities)
+    - [`GET /api/scrape`](#get--apiscrape) — menu/footer/schedule…
+    - [`GET /api/extra`](#get--apiextra) — extended chrome (logo/copyright…)
+    - [`GET /api/s_movies`](#get--apis_movies) — scrape any listing URL
+    - [`GET /api/proxy`](#get--apiproxy) — raw HTML proxy (catch-all)
 - [Errors](#errors)
 - [Development](#development)
 
 ---
 
+## Quick start
+
+```bash
+# Homepage: featured shows, latest rows, weekly schedule, A–Z nav
+curl https://<your-host>/home
+
+# Series with every season/episode
+curl https://<your-host>/series/one-piece
+
+# Episode with playable servers (src + CORS-safe streamUrl per server)
+curl https://<your-host>/episode/one-piece-1x1
+
+# Resolve a raw embed page to something a <video>/hls.js can play
+curl "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%3D1&json=1"
+```
+
+Typical player wiring: take `data.servers[].streamUrl` from `/episode/:slug`
+(it is already a `/api/stream?url=…` proxy URL) and hand it to your player —
+see [Browser playback quickstart](#browser-playback-quickstart).
+
+---
+
+## Routing
+
+Each handler lives at `GET /api/<name>` and can be called directly with query
+parameters. The pretty paths below are rewrites defined in
+[`vercel.json`](vercel.json) (path segments → query params), so both forms work
+and are equivalent:
+
+```bash
+curl https://<your-host>/search/naruto              # pretty
+curl "https://<your-host>/api/search?q=naruto"      # explicit (add &page=2 here)
+```
+
+| Pretty route | Handler | Parameters |
+|---|---|---|
+| `GET /` | [`api/index.js`](api/index.js) | — |
+| `GET /home` | [`api/home.js`](api/home.js) | — |
+| `GET /search/:query` | [`api/search.js`](api/search.js) | `q`, `page` |
+| `GET /series` · `/series/page/:page` | [`api/series_page.js`](api/series_page.js) | `page` |
+| `GET /series/:slug` | [`api/series.js`](api/series.js) | `slug` |
+| `GET /episode/:slug` | [`api/episode.js`](api/episode.js) | `slug` |
+| `GET /movies` · `/movies/page/:page` | [`api/movies_page.js`](api/movies_page.js) | `page` |
+| `GET /movies/:path` | [`api/movies.js`](api/movies.js) | `path` |
+| `GET /letter/:letter` · `/letter/:letter/page/:page` | [`api/letter.js`](api/letter.js) | `letter`, `page` |
+| `GET /cast/:cast` · `/cast_tv/:cast` (+ `/page/:page`) | [`api/cast.js`](api/cast.js) | `cast`, `page` |
+| `GET /category/:path*` (+ `/page/:page`) | [`api/category.js`](api/category.js) | `path`, `page` |
+| `GET /api/catalog` | [`api/catalog.js`](api/catalog.js) | `type`, `page` |
+| `GET /api/embed` | [`api/embed.js`](api/embed.js) | `url`, `json`, `trid`, `trtype` |
+| `GET /api/stream` | [`api/stream.js`](api/stream.js) | `url` |
+| `GET /api/scrape` | [`api/scrape.js`](api/scrape.js) | `section`, `s` |
+| `GET /api/extra` | [`api/extra.js`](api/extra.js) | `section`, `s` |
+| `GET /api/s_movies` | [`api/s_movies.js`](api/s_movies.js) | `url` |
+| `GET /api/proxy` | [`api/proxy.js`](api/proxy.js) | `path` |
+| *any unmatched path* | [`api/proxy.js`](api/proxy.js) (catch-all) | `path` |
+
+> Pagination is only exposed as a query parameter — call the `/api/...` form
+> with `&page=N` for pages beyond the first (the pretty `/search/:query` route
+> maps only the query).
+
+---
+
 ## Response conventions
 
-Most endpoints return an envelope like this:
+Most endpoints use this envelope:
 
 ```jsonc
 {
   "success": true,
   "data":  { /* endpoint-specific payload */ },
-  "stats": { /* counters, convenient for UI badges */ }
+  "stats": { /* counters, handy for UI badges */ }
 }
 ```
 
-A few endpoints return flatter bodies (noted per endpoint). Errors always look like:
+A few endpoints are flatter or use a different top level — noted per endpoint
+(`GET /`, `GET /category/:path*`, `GET /api/s_movies`, `GET /api/embed`).
+Errors are always:
 
 ```jsonc
 { "success": false, "error": "Human-readable message" }
 ```
 
-Unless documented otherwise, `GET /api/<handler>` is the underlying function and the
-pretty paths in the tables below are `vercel.json` rewrites onto it. Both work —
-the rewrite maps path segments onto query params (e.g. `/search/naruto` →
-`/api/search?q=naruto`), so you can always call the `/api/...` form with explicit
-query parameters (useful for pagination).
+**CORS & methods:** every response includes `Access-Control-Allow-Origin: *`.
+`GET` and `HEAD` are served; `OPTIONS` is answered directly (preflight echoes
+the requested request headers, `Access-Control-Max-Age: 86400`), so browser apps
+can call the API cross-origin without their own proxy.
 
-**CORS & methods:** every response carries `Access-Control-Allow-Origin: *`.
-`GET` and `HEAD` are allowed; `OPTIONS` is answered directly (preflight echoes
-the requested headers, `Access-Control-Max-Age: 86400`), so browser apps can call
-the API cross-origin without a proxy of their own.
+**Caching:** successful JSON responses are shared-cacheable for 5 minutes
+(`s-maxage=300, stale-while-revalidate=600`); error responses are `no-store`.
+`/api/extra` sets `max-age=300`, `/api/stream` sets `max-age=60` for manifests
+and `max-age=3600` for binary media.
 
 ---
 
@@ -74,17 +150,17 @@ the API cross-origin without a proxy of their own.
 
 ### Media item
 
-Used by search results, listings, "latest" rows, cast/category pages, etc.
-Fields come from `parseMediaItem()` in [`lib/helper.js`](lib/helper.js):
+Returned by search, listings, category/letter/cast pages and the "latest"/random
+rows. Built by `parseMediaItem()` in [`lib/helper.js`](lib/helper.js):
 
 ```jsonc
 {
-  "id": "post-123",              // "post-<n>" or a slug fallback
+  "id": "post-123",              // "post-<n>", or a slug fallback
   "title": "One Piece",
   "image": "https://…/poster.jpg",
   "imageAlt": "One Piece",
   "rating": "8.7",               // TMDB/IMDb string, or null
-  "url": "/series/one-piece",    // upstream path (also /movies/… or /episode/…)
+  "url": "/series/one-piece",    // upstream path (/series/…, /movies/…, /episode/…)
   "categories": ["action", "adventure"],
   "tags": ["shounen"],
   "cast": ["mayumi-tanaka"],     // up to 10 slugs
@@ -97,7 +173,7 @@ Fields come from `parseMediaItem()` in [`lib/helper.js`](lib/helper.js):
 
 ### Pagination
 
-Returned by every paginated endpoint (via `scrapePagination()`):
+From `scrapePagination()` — present on every paginated endpoint:
 
 ```jsonc
 {
@@ -113,13 +189,29 @@ Returned by every paginated endpoint (via `scrapePagination()`):
 
 ### Term link
 
+Categories/tags/cast/directors as `{ name, url }`:
+
 ```jsonc
 { "name": "Action", "url": "/category/action/" }
 ```
 
+### Schedule entry
+
+One weekday row of the weekly schedule (`show` on `/home` & `/api/scrape`,
+`description` on `/api/extra`; `note` is the widget badge, usually
+`"NEW EPISODE"`):
+
+```jsonc
+{ "time": "9:30 pm", "show": "Overgeared", "note": "NEW EPISODE" }
+```
+
 ---
 
-## Endpoints
+## Endpoint reference
+
+### Content & discovery
+
+---
 
 ### `GET /`
 
@@ -141,11 +233,14 @@ curl https://<your-host>/
 }
 ```
 
+`homepage` is `null` when no article structure is found.
+
 ---
 
 ### `GET /home`
 
-Homepage bundles. Handler: [`api/home.js`](api/home.js).
+Homepage bundle: logo strip, latest rows, weekly schedule and A–Z navigation.
+Handler: [`api/home.js`](api/home.js).
 
 ```bash
 curl https://<your-host>/home
@@ -156,8 +251,8 @@ curl https://<your-host>/home
   "success": true,
   "data": {
     "baseUrl": "https://tooniboy.xyz",
-    "scrapedAt": "2026-12-19T…Z",
-    "featured":       [ { "title": "…", "image": "…", "searchUrl": "…", "srcset": null } ],
+    "scrapedAt": "2026-12-20T…Z",
+    "featured":       [ { "title": "…", "image": "https://…", "searchUrl": "https://…/s?q=…", "srcset": null } ],
     "latestEpisodes": [ {
       "title": "…",
       "episodeNumber": { "season": 2, "episode": 5, "full": "2x5" },
@@ -166,39 +261,50 @@ curl https://<your-host>/home
     "latestSeries":   [ /* Media item */ ],
     "latestMovies":   [ /* Media item */ ],
     "schedule": {
-      "monday": [ { "time": "20:00", "show": "…", "note": "NEW EPISODE" } ],
-      "tuesday": [], "wednesday": [], "thursday": [], "friday": [], "saturday": [], "sunday": []
+      "monday":    [ { "time": "7:30 pm", "show": "PSYREN", "note": "NEW EPISODE" } ],
+      "tuesday":   [ { "time": "9:30 pm", "show": "…", "note": "NEW EPISODE" } ],
+      "wednesday": [], "thursday": [], "friday": [], "saturday": [],
+      "sunday":    [ { "time": "3:00 pm", "show": "Blue Box", "note": "NEW EPISODE" } ]
     },
     "alphabetNav": [ { "letter": "A", "url": "…", "active": false } ]
   },
   "stats": {
     "featuredCount": 0, "latestEpisodesCount": 0, "latestSeriesCount": 0,
-    "latestMoviesCount": 0, "scheduleCount": 0, "scheduleItemsCount": 0, "alphabetNavCount": 0
+    "latestMoviesCount": 0, "scheduleCount": 7, "scheduleItemsCount": 8,
+    "alphabetNavCount": 0
   }
 }
 ```
 
-> The weekly `schedule` keeps all seven weekday keys even when the upstream page publishes no schedule (empty arrays).
-> On the current theme the entries are not in the HTML DOM at all — the
-> `SCHEDULE / TIMING` widget hydrates client-side from an inline
-> `const scheduleObj = {…}` script tag, which the parser reads directly
-> (`extractScheduleObj` in [`lib/helper.js`](lib/helper.js)). The legacy
-> tab-pane markup remains supported as a fallback.
+**Schedule notes**
+
+- All seven weekday keys are always present; days the upstream publishes are
+  empty arrays.
+- `scheduleCount` counts **non-empty day keys**, `scheduleItemsCount` counts
+  individual entries.
+- On the current theme the entries are not in the HTML DOM at all — the
+  `SCHEDULE / TIMING` widget hydrates client-side from an inline
+  `const scheduleObj = {…}` script tag, which the parser reads directly
+  (`extractScheduleObj` in [`lib/helper.js`](lib/helper.js)). The legacy
+  tab-pane markup remains supported as a fallback.
 
 ---
 
 ### `GET /search/:query`
 
-Full-text search. Handler: [`api/search.js`](api/search.js) (`?q=` & `?page=`).
+Full-text search against the upstream `/s?q=…` route. Handler:
+[`api/search.js`](api/search.js) (`?q=` & `?page=`).
 
 | Param | Where | Notes |
 |---|---|---|
-| `q` / `:query` | path or query | required — search terms |
+| `q` / `:query` | path or query | **required** — search terms |
 | `page` | query | integer ≥ 1, default `1` |
+
+Missing `q` → `400`; invalid `page` → `400`.
 
 ```bash
 curl https://<your-host>/search/naruto
-curl https://<your-host>/api/search?q=naruto&page=2
+curl "https://<your-host>/api/search?q=naruto&page=2"
 ```
 
 ```jsonc
@@ -221,16 +327,51 @@ curl https://<your-host>/api/search?q=naruto&page=2
 
 ---
 
+### `GET /series`
+
+Paginated series listing. Handler: [`api/series_page.js`](api/series_page.js).
+
+| Param | Notes |
+|---|---|
+| `page` | integer ≥ 1, default `1` |
+
+```bash
+curl https://<your-host>/series
+curl "https://<your-host>/api/series_page?page=2"
+```
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "baseUrl": "…",
+    "pageUrl": "https://tooniboy.xyz/series/page/2/",
+    "pageType": "series",
+    "pageNumber": 2,
+    "pageTitle": "Series",
+    "scrapedAt": "…",
+    "series":       [ /* Media item */ ],
+    "pagination":   { /* Pagination */ },
+    "randomSeries": [ /* Media item */ ]
+  },
+  "stats": { "seriesCount": 20, "randomSeriesCount": 10, "currentPage": 2, "totalPages": 57 }
+}
+```
+
+---
+
 ### `GET /series/:slug`
 
 Series detail with seasons and episode lists. Handler: [`api/series.js`](api/series.js) (`?slug=`).
 
+Missing `slug` → `400`.
+
 Episode rows are matched tolerantly (any class order, `AxB` / `SxE` /
-"Episode N" labels, season/episode numbers in the URL, per-season containers),
-so re-ordered markup no longer drops seasons. Every advertised season appears in
-`seasons` — with an empty `episodes` array if its episodes are not on the page —
-and seasons that lazy-load from their own page (linked from the season tabs) are
-fetched and merged automatically.
+"Episode N" labels, season/episode numbers in the URL, per-season containers).
+Every advertised season appears in `seasons` — with an empty `episodes` array
+if its episodes are not on the page — and seasons that lazy-load from their own
+page (linked from the season tabs) are fetched and merged automatically
+(up to 8 extra page fetches).
 
 ```bash
 curl https://<your-host>/series/one-piece
@@ -251,7 +392,7 @@ curl https://<your-host>/series/one-piece
     "tags": ["shounen"],
     "cast": ["Mayumi Tanaka", "…"],
     "availableSeasons": [ { "seasonNumber": 1, "name": "Season 1" }, … ],
-    "requestedSeasons": [1, 2, …],
+    "requestedSeasons": [1, 2, …],   // seasons present in `seasons`
     "seasons": [
       {
         "seasonNumber": 1,
@@ -282,11 +423,12 @@ curl https://<your-host>/series/one-piece
 
 ### `GET /episode/:slug`
 
-Episode detail with playable servers, sibling episodes and navigation. Handler:
-[`api/episode.js`](api/episode.js) (`?slug=`).
+Episode detail with playable servers, sibling episodes and navigation.
+Handler: [`api/episode.js`](api/episode.js) (`?slug=`). Missing `slug` → `400`.
 
-> This is the heaviest endpoint: it resolves each server's iframe through
-> [`/api/embed`](#get--apiembed) and may fetch the parent series page to backfill
+> This is the heaviest endpoint: it resolves each server's iframe in-process
+> through [`lib/embed.js`](lib/embed.js) (12 s per-server deadline, 8–10 s per
+> hop) and may fetch/search the parent series page to backfill
 > categories/cast/seasons when the episode page lacks them.
 
 ```bash
@@ -316,7 +458,7 @@ curl https://<your-host>/episode/one-piece-1x1
     "navigation": {
       "previousEpisode": "…/episode/…/ | null",
       "nextEpisode":     "…/episode/…/ | null",
-      "seriesPage":      "…/series/…/  | null"
+      "seriesPage":      "…/series/…/ | null"
     },
     "seasons":  [ { "name": "Season 1", "seasonNumber": 1, "dataPost": "…", "dataSeason": "1" } ],
     "episodes": [ { "seasonNumber": 1, "episodeNumber": "1x1", "title": "…", "image": "…", "time": "…", "url": "…" } ],
@@ -328,9 +470,9 @@ curl https://<your-host>/episode/one-piece-1x1
         "targetId": "options-1",
         "isActive": true,
         "originalSrc": "https://embed.example/…",
-        "src": "https://…/embed-resolved",  // resolved embed URL (falls back to originalSrc)
-        "status": "resolved",               // resolved | no-media | dead | unreachable | timeout | direct
-        "streamUrl": "https://<your-host>/api/stream?url=…"  // CORS-safe media proxy URL, or null
+        "src": "https://…/resolved-playable-url",  // resolved (falls back to originalSrc)
+        "status": "resolved",    // resolved | no-media | dead | unreachable | timeout | direct
+        "streamUrl": "https://<your-host>/api/stream?url=…"  // CORS-safe proxy, or null
       }
     ],
     "seriesSlug": "one-piece"     // only when resolved from the parent series
@@ -343,22 +485,68 @@ curl https://<your-host>/episode/one-piece-1x1
 }
 ```
 
-When the page only exposes download links (instead of embed iframes), each server
-instead looks like: `{ serverNumber, displayNumber, name, targetId, isActive, language, languages: [], quality: "1080p", originalSrc, src, status: "direct", streamUrl: null }`.
+**Server `status` values** — use them to skip unplayable servers:
+
+| status | meaning |
+|---|---|
+| `resolved` | embed chain resolved to direct media (`src` is playable) |
+| `blocked` | anti-bot wall (Cloudflare/captcha/bot check) refused the embed host |
+| `no-media` | page loaded but exposes nothing streamable (typically JS-only players) |
+| `dead` | host says the video is expired/removed, or the domain is parked |
+| `unreachable` | embed host did not respond |
+| `timeout` | resolution exceeded the per-server deadline |
+| `direct` | download link instead of an iframe (adds `language`, `languages`, `quality`; `streamUrl` is `null`) |
 
 **Playing servers in the browser:** when `streamUrl` is set, hand it to your
-player instead of `src` — it routes through [`/api/stream`](#get-apistream) and
+player instead of `src` — it routes through [`/api/stream`](#get--apistream) and
 is the only form that works with hls.js/fetch (raw stream hosts usually send no
 `Access-Control-Allow-Origin`). When `streamUrl` is `null`, `src` is either a
-wrapper embed page or a plain download link: try `src` in an `<iframe>`/`<video>`,
-or call [`/api/embed`](#get-apiembed) to re-resolve.
+wrapper embed page or a plain download link: try `src` in an `<iframe>`/
+`<video>`, or re-resolve it with [`/api/embed`](#get--apiembed).
+
+---
+
+### `GET /movies`
+
+Paginated movies listing. Handler: [`api/movies_page.js`](api/movies_page.js).
+
+| Param | Notes |
+|---|---|
+| `page` | integer ≥ 1, default `1` |
+
+> The upstream `/movies/` listing returns HTTP 500, so this route scrapes the
+> upstream `/category/movies/` catalogue instead.
+
+```bash
+curl https://<your-host>/movies
+curl "https://<your-host>/api/movies_page?page=3"
+```
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "baseUrl": "…",
+    "pageUrl": "https://tooniboy.xyz/category/movies/page/3/",
+    "pageType": "movies",
+    "pageNumber": 3,
+    "pageTitle": "Movies",
+    "scrapedAt": "…",
+    "movies":       [ /* Media item */ ],
+    "pagination":   { /* Pagination */ },
+    "randomMovies": [ /* Media item */ ]
+  },
+  "stats": { "moviesCount": 20, "randomMoviesCount": 10, "currentPage": 3, "totalPages": 42 }
+}
+```
 
 ---
 
 ### `GET /movies/:path`
 
 Movie detail with video options, comments and related movies. Handler:
-[`api/movies.js`](api/movies.js) (`?path=` — the movie slug, i.e. the last URL segment).
+[`api/movies.js`](api/movies.js) (`?path=` — the movie slug, i.e. the last URL
+segment). Missing `path` → `400`.
 
 ```bash
 curl https://<your-host>/movies/forgotten-island
@@ -403,7 +591,7 @@ curl https://<your-host>/movies/forgotten-island
         "optionId": "options-1",
         "active": true,
         "originalSrc": "https://embed.example/…",
-        "src": "https://<your-host>/api/embed?url=…"   // resolver URL — call with json=1 to get stream_url for hls.js
+        "src": "https://<your-host>/api/embed?url=…"   // resolver URL — call with json=1
       } ]
     },
     "comments": [ {
@@ -422,73 +610,6 @@ curl https://<your-host>/movies/forgotten-island
 
 ---
 
-### `GET /series`
-
-Paginated series listing. Handler: [`api/series_page.js`](api/series_page.js).
-Also: `GET /series/page/:page` → `?page=N`, or `/api/series_page?page=N` directly.
-
-```bash
-curl https://<your-host>/series
-curl https://<your-host>/series/page/2
-```
-
-```jsonc
-{
-  "success": true,
-  "data": {
-    "baseUrl": "…",
-    "pageUrl": "https://tooniboy.xyz/series/page/2/",
-    "pageType": "series",
-    "pageNumber": 2,
-    "pageTitle": "Series",
-    "scrapedAt": "…",
-    "series":       [ /* Media item */ ],
-    "pagination":   { /* Pagination */ },
-    "randomSeries": [ /* Media item */ ]
-  },
-  "stats": {
-    "seriesCount": 20, "randomSeriesCount": 10, "currentPage": 2, "totalPages": 57
-  }
-}
-```
-
----
-
-### `GET /movies`
-
-Paginated movies listing. Handler: [`api/movies_page.js`](api/movies_page.js).
-Also: `GET /movies/page/:page` → `?page=N`, or `/api/movies_page?page=N` directly.
-
-> Note: the upstream `/movies/` listing is broken (HTTP 500), so this route scrapes
-> the upstream `/category/movies/` listing instead.
-
-```bash
-curl https://<your-host>/movies
-curl https://<your-host>/movies/page/3
-```
-
-```jsonc
-{
-  "success": true,
-  "data": {
-    "baseUrl": "…",
-    "pageUrl": "https://tooniboy.xyz/category/movies/page/3/",
-    "pageType": "movies",
-    "pageNumber": 3,
-    "pageTitle": "Movies",
-    "scrapedAt": "…",
-    "movies":       [ /* Media item */ ],
-    "pagination":   { /* Pagination */ },
-    "randomMovies": [ /* Media item */ ]
-  },
-  "stats": {
-    "moviesCount": 20, "randomMoviesCount": 10, "currentPage": 3, "totalPages": 42
-  }
-}
-```
-
----
-
 ### `GET /letter/:letter`
 
 Browse titles starting with a letter. Handler: [`api/letter.js`](api/letter.js).
@@ -496,7 +617,9 @@ Browse titles starting with a letter. Handler: [`api/letter.js`](api/letter.js).
 | Param | Where | Notes |
 |---|---|---|
 | `letter` | path | `A`–`Z` or `0-9` (case-insensitive) |
-| `page` | query | optional, integer ≥ 1 — or use `/letter/:letter/page/:page` |
+| `page` | query | integer ≥ 1 — or use `/letter/:letter/page/:page` |
+
+Invalid letter/page → `400`.
 
 ```bash
 curl https://<your-host>/letter/a
@@ -514,9 +637,7 @@ curl https://<your-host>/letter/0-9/page/2
     "results":    [ /* Media item */ ],
     "pagination": { /* Pagination */ }
   },
-  "stats": {
-    "resultsCount": 20, "seriesCount": 18, "moviesCount": 2, "alphabetNavCount": 27
-  }
+  "stats": { "resultsCount": 20, "seriesCount": 18, "moviesCount": 2, "alphabetNavCount": 27 }
 }
 ```
 
@@ -525,14 +646,15 @@ curl https://<your-host>/letter/0-9/page/2
 ### `GET /cast/:cast`
 
 Titles featuring a cast member. Handler: [`api/cast.js`](api/cast.js).
-Aliases: `/cast_tv/:cast` (both accept `/page/:page`); or `/api/cast?cast=…&page=…`.
+Aliases: `/cast_tv/:cast` (both accept `/page/:page`); or
+`/api/cast?cast=…&page=…`. Missing `cast` → `400`; unknown cast page → `404`.
 
-The cast name is slugified (`"Mayumi Tanaka"` → `mayumi-tanaka`) and fetched from
-the upstream `/cast_tv/<slug>/` pages.
+The cast name is slugified (`"Mayumi Tanaka"` → `mayumi-tanaka`) and fetched
+from the upstream `/cast_tv/<slug>/` pages.
 
 ```bash
 curl https://<your-host>/cast/mayumi-tanaka
-curl https://<your-host>/api/cast?cast=Mayumi%20Tanaka&page=2
+curl "https://<your-host>/api/cast?cast=Mayumi%20Tanaka&page=2"
 ```
 
 ```jsonc
@@ -550,6 +672,11 @@ curl https://<your-host>/api/cast?cast=Mayumi%20Tanaka&page=2
     "pagination":   { /* Pagination */ },
     "randomSeries": [ /* Media item */ ],
     "randomMovies": [ /* Media item */ ]
+  },
+  "stats": {
+    "contentCount": 20, "seriesCount": 18, "moviesCount": 2,
+    "randomSeriesCount": 10, "randomMoviesCount": 10,
+    "currentPage": 2, "totalPages": 3
   }
 }
 ```
@@ -561,13 +688,20 @@ curl https://<your-host>/api/cast?cast=Mayumi%20Tanaka&page=2
 Any upstream category listing (multi-segment paths supported). Handler:
 [`api/category.js`](api/category.js) (`?path=` & `?page=`).
 
+| Param | Notes |
+|---|---|
+| `path` | **required** — category path (may contain `/`) |
+| `page` | integer ≥ 1 |
+
+Missing `path` → `400`; unknown category → `404` `Category not found.`
+
 ```bash
 curl https://<your-host>/category/action
 curl https://<your-host>/category/movies/anime/page/2
-curl https://<your-host>/api/category?path=action&page=2
+curl "https://<your-host>/api/category?path=action&page=2"
 ```
 
-> This endpoint returns a flatter envelope than the others.
+> This endpoint uses a flatter envelope than the others.
 
 ```jsonc
 {
@@ -581,19 +715,19 @@ curl https://<your-host>/api/category?path=action&page=2
 }
 ```
 
-Returns `404` with `{"success":false,"error":"Category not found."}` when the
-upstream category does not exist.
-
 ---
 
 ### `GET /api/catalog`
 
-Generic series/movies catalog in one endpoint. Handler: [`api/catalog.js`](api/catalog.js).
+Series and movies catalog in one endpoint. Handler: [`api/catalog.js`](api/catalog.js).
 
 | Param | Default | Notes |
 |---|---|---|
-| `type` | `series` | `series` or `movies` |
+| `type` | `series` | `series` or `movies` (anything else → `400`) |
 | `page` | `1` | integer ≥ 1 |
+
+`type=series` scrapes upstream `/series/…`, `type=movies` scrapes upstream
+`/category/movies/…` (the upstream `/movies/` listing is broken).
 
 ```bash
 curl "https://<your-host>/api/catalog?type=movies&page=2"
@@ -617,23 +751,37 @@ curl "https://<your-host>/api/catalog?type=movies&page=2"
 
 ---
 
+### Playback
+
+---
+
 ### `GET /api/embed`
 
 Resolves an embed/hosting page to its actual playable URL. Handler:
-[`api/embed.js`](api/embed.js), shared logic in [`lib/embed.js`](lib/embed.js).
+[`api/embed.js`](api/embed.js); shared logic in [`lib/embed.js`](lib/embed.js).
 
 | Param | Notes |
 |---|---|
-| `url` | **required** — the embed page URL (URL-encoded). Absolute, protocol-relative, or site-relative (resolved against the configured site). |
-| `json` | `1` to get JSON instead of a redirect |
+| `url` | **required** — the embed page URL (URL-encoded). Absolute, protocol-relative, or site-relative (resolved against `BASE_URL`). |
+| `json` | `1` to get JSON instead of a `302` redirect |
+| `referer` | optional — player/source page sent as `Referer` on the first hop (hotlink-protected embed hosts check it) |
 | `trid`, `trtype` | optional; forwarded onto the resolved URL (also read from `url`'s own query) |
 
+Missing `url` → `400`; unresolvable URL → `400`.
+
 Resolution handles lazy-loaded iframes (`data-src`/`data-lazy-src`/`data-embed`),
-HTML entities and JS escapes in srcs, relative/protocol-relative URLs (resolved
-against the embed page), direct media URLs (`file`/`sources` entries such as
-`.mp4`/`.m3u8`) found in inline scripts, and **nested embed chains** — when the
-first iframe is itself another wrapper page, it is followed (up to 3 hops) until
-streamable media is found. All emitted URLs are absolute.
+HTML entities and JS escapes in srcs, relative/protocol-relative URLs, direct
+media URLs (`.mp4`/`.m3u8` in inline `file`/`sources` entries), and **nested
+embed chains** — when the first iframe is itself another wrapper page it is
+followed until streamable media is found (time-boxed: 20 s total, 10 s per
+fetch). All emitted URLs are absolute.
+
+**Anti-bot behaviour:** every hop sends browser-faithful headers with a
+`Referer` chain (later hops referer their parent page) and accurate
+`Sec-Fetch-*` context; `Set-Cookie` values are persisted per host and replayed
+on later hops. If a host answers with a Cloudflare/captcha/bot wall, the
+resolution reports `status: "blocked"` (+ `blocked_by`) instead of a misleading
+`unreachable`.
 
 ```bash
 # machine-readable
@@ -653,10 +801,11 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
     "trtype": null
   },
   "resolved_url": "https://embed.example/x?id=1",
-  "status": "resolved",  // resolved | no-media | dead | unreachable
+  "status": "resolved",  // resolved | blocked | no-media | dead | unreachable
+  "blocked_by": null,    // cloudflare | challenge | bot-wall | rate-limit | null
   "iframe_src": "https://cdn.example/player/abc",   // first player iframe, or null
   "video_url": "https://cdn.example/stream.mp4",    // best direct media, or null
-  "stream_url": "https://<your-host>/api/stream?url=https%3A%2F%2F…", // CORS-safe proxy for video_url, or null
+  "stream_url": "https://<your-host>/api/stream?url=https%3A%2F%2F…", // CORS-safe proxy, or null
   "media_urls": ["https://cdn.example/stream.mp4"], // all media URLs found (absolute)
   "redirect_target": "https://cdn.example/stream.mp4",
   "result": { /* same six fields, kept for compatibility */ }
@@ -664,18 +813,14 @@ curl -I "https://<your-host>/api/embed?url=https%3A%2F%2Fembed.example%2Fx%3Fid%
 ```
 
 `status` lets consumers skip servers that cannot play: **`resolved`** (direct
-media found), **`no-media`** (page loaded but nothing streamable — typically
-JS-only players), **`dead`** (the page says the video is expired/removed or the
-domain is parked/for sale), **`unreachable`** (host did not respond). Episode
-servers carry the same `status` per server (`direct` for download links).
-`stream_url` is the CORS-safe playback URL for `video_url` — prefer it in
-browser players (see [`/api/stream`](#get-apistream)).
+media found), **`blocked`** (anti-bot wall — see `blocked_by`: `cloudflare`,
+`challenge`, `bot-wall`, `rate-limit`), **`no-media`** (page loaded but nothing
+streamable — typically JS-only players), **`dead`** (video expired/removed or
+domain parked), **`unreachable`** (host did not respond).
 
-Without `json=1` the response is a **302 redirect** to `redirect_target`
-(direct media first — what players can actually play — else the player iframe,
-else the original page). All responses carry `Access-Control-Allow-Origin: *`,
-so browser players can call this endpoint directly; `OPTIONS` is answered for
-CORS preflight.
+Without `json=1` the response is a **302** to `redirect_target` (direct media
+first — what players can actually play — else the player iframe, else the
+original page). All responses carry `Access-Control-Allow-Origin: *`.
 
 ---
 
@@ -687,14 +832,39 @@ send no CORS headers. Handler: [`api/stream.js`](api/stream.js).
 
 | Param | Notes |
 |---|---|
-| `url` | **required** — absolute media URL (URL-encoded): `.m3u8` / `.ts` / `.mp4` / `.m4s` / `.aac` / `.mp3` / `.vtt` / … |
+| `url` | **required** — absolute media URL (URL-encoded): `.m3u8` / `.ts` / `.mp4` / `.m4s` / `.aac` / `.mp3` / `.vtt` / `.webm` / … or an `/hls/`·`manifest`·`playlist` path |
+| `referer` | optional — player/embed page sent as `Referer` (hotlink-protected hosts require it; the `streamUrl`s the API emits already carry the embed page) |
+| `cookie` | optional — `Cookie` header value to forward (e.g. a `cf_clearance`/session cookie). An inbound `Cookie` request header is forwarded too. |
 
 HLS manifests (`.m3u8`) are **rewritten**: every URI inside — segment lines,
 variant playlists, and `URI="…"` attributes on `#EXT-X-KEY` / `#EXT-X-MAP` /
-`#EXT-X-MEDIA` — is rewritten to route back through `/api/stream`, so the whole
-tree (segments, keys, subtitles) loads cross-origin once playback starts here.
-Binary media (`.ts`/`.mp4`/…) is streamed through unchanged; request `Range`
-headers are forwarded so seeking works. Typical use:
+`#EXT-X-MEDIA` — routes back through `/api/stream`, so the whole tree (segments,
+keys, subtitles) loads cross-origin once playback starts here. Binary media is
+streamed through unchanged; request `Range` headers are forwarded so seeking
+works. Relayed response headers: `Content-Type`, `Content-Length`,
+`Content-Range`, `Accept-Ranges`, `ETag`, `Last-Modified`
+(+ `Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges`).
+
+**Anti-hotlink / anti-bot handling:** requests are sent with browser-faithful
+headers (`Sec-Fetch-Dest: video`, accurate `Sec-Fetch-Site`, `Referer`,
+`Origin`, `Cookie`). If the host refuses with a challenge/bot wall, the proxy
+**retries once** with a same-origin `Referer` + `Origin` plus any cookies the
+challenge just issued. If the retry is still refused, the response is a
+structured JSON error — never challenge HTML inside a player:
+
+```jsonc
+// HTTP 403 (or the upstream 429/503)
+{
+  "success": false,
+  "status": "blocked",
+  "blockedBy": "cloudflare",        // cloudflare | challenge | bot-wall | rate-limit
+  "upstreamStatus": 403,
+  "error": "Upstream anti-bot check refused the request (cloudflare, HTTP 403). …"
+}
+```
+
+Recovery options: pass the real player page as `referer=`, attach a clearance
+cookie via `cookie=` (or a `Cookie` request header), or retry later.
 
 ```bash
 # play an HLS master through the proxy (rewritten + CORS)
@@ -709,29 +879,60 @@ hls.attachMedia(video);
 video.src = `${API_BASE}/api/stream?url=${encodeURIComponent(mp4Url)}`;
 ```
 
-The `stream_url` / `streamUrl` fields on [`/api/embed`](#get-apiembed) and
+The `stream_url` / `streamUrl` fields on [`/api/embed`](#get--apiembed) and
 episode servers are pre-built URLs of exactly this form.
 
-Rails (this is not an open proxy): http(s) only, no embedded credentials,
-loopback/private/link-local/metadata hosts are rejected (SSRF guard), and the
-target must look like a media resource (`.m3u8/.ts/.mp4/…` extension or an
-`/hls/manifest/playlist` path) — arbitrary HTML pages return `400`.
+**Rails** (this is not an open proxy): http(s) only, no embedded credentials,
+loopback/private/link-local/metadata hosts rejected (SSRF guard), and the target
+must look like a media resource — anything else returns `400`. Upstream fetch
+failures return `502`. Manifest responses cache for 60 s, binary for 1 h.
+
+---
+
+### Browser playback quickstart
+
+```js
+const API = 'https://<your-host>';
+
+// 1. Episode → pick a server (skip dead/blocked ones)
+const episode = await (await fetch(`${API}/episode/one-piece-1x1`)).json();
+const server = episode.data.servers.find(s => s.status === 'resolved')
+  ?? episode.data.servers.find(s => !['dead', 'blocked'].includes(s.status))
+  ?? episode.data.servers[0];
+
+// 2a. Preferred: CORS-safe proxy URL straight into hls.js / <video>
+if (server.streamUrl) {
+  hls.loadSource(server.streamUrl);          // or (video.src = server.streamUrl) for mp4
+  hls.attachMedia(video);
+}
+// 2b. Otherwise resolve a wrapper embed yourself
+else if (server.status !== 'direct') {
+  const r = await (await fetch(`${API}/api/embed?url=${encodeURIComponent(server.src)}&json=1`)).json();
+  if (r.stream_url) { hls.loadSource(r.stream_url); hls.attachMedia(video); }
+}
+// 2c. Download-link servers: point an <iframe>/<video> at server.src directly
+```
+
+---
+
+### Page chrome & utilities
 
 ---
 
 ### `GET /api/scrape`
 
-Parses the "chrome" of a page: navigation menu, footer links, weekly schedule and
-sidebar random lists. Handler: [`api/scrape.js`](api/scrape.js).
+Parses the "chrome" of a page: navigation menu, footer links, weekly schedule
+and sidebar random lists. Handler: [`api/scrape.js`](api/scrape.js).
 
 | Param | Notes |
 |---|---|
 | `section` | optional filter: `menu`/`1`, `footer`/`2`, `schedule`/`3`, `randomSeries`/`4`, `randomMovies`/`5` |
-| `s` | optional search query (scrapes the search results page instead of `/home`) |
+| `s` | optional search query — scrapes the upstream search page instead of `/home` |
 
 ```bash
 curl "https://<your-host>/api/scrape"                    # everything
 curl "https://<your-host>/api/scrape?section=menu"       # just the menu
+curl "https://<your-host>/api/scrape?section=schedule"   # weekly schedule
 curl "https://<your-host>/api/scrape?s=one+piece"        # chrome of a search page
 ```
 
@@ -751,7 +952,9 @@ curl "https://<your-host>/api/scrape?s=one+piece"        # chrome of a search pa
 // with section → { "success": true, "section": "menu", "data": [ … ] }
 ```
 
-Invalid `section` values return `400` with an `availableSections` list.
+Invalid `section` → `400` with an `availableSections` list. The `schedule`
+section reads the same inline `scheduleObj` script as [`GET /home`](#get--home)
+(legacy tab-pane markup still supported).
 
 ---
 
@@ -763,7 +966,7 @@ Extended page-chrome parser (superset of `/api/scrape`). Handler:
 | Param | Notes |
 |---|---|
 | `section` | `menu`/`1`, `footer`/`2`, `schedule`/`3`, `randomSeries`/`4`, `randomMovies`/`5`, `logo`, `copyright`, `metadata` |
-| `s` | optional search query |
+| `s` | optional search query (scrapes `/?s=…` upstream) |
 
 ```bash
 curl "https://<your-host>/api/extra?section=logo"
@@ -792,19 +995,22 @@ Full response (no `section`):
 }
 ```
 
-With `section`, `data` holds just that section. Note this endpoint caches with
-`Cache-Control: public, max-age=300`.
+With `section`, `data` holds just that section (invalid value → `400`).
+This endpoint caches with `Cache-Control: public, max-age=300`.
 
 ---
 
 ### `GET /api/s_movies`
 
-Scrapes any full category/listing URL and returns a compact result list.
+Scrapes any full listing/category URL and returns a compact result list.
 Handler: [`api/s_movies.js`](api/s_movies.js).
 
 | Param | Notes |
 |---|---|
 | `url` | **required** — full URL of a listing page to scrape |
+
+Missing `url` → `400`; upstream fetch failure → status-mirrored error
+(`Failed to fetch page: <status>`).
 
 ```bash
 curl "https://<your-host>/api/s_movies?url=https%3A%2F%2Ftooniboy.xyz%2Fcategory%2Fmovies"
@@ -815,7 +1021,7 @@ curl "https://<your-host>/api/s_movies?url=https%3A%2F%2Ftooniboy.xyz%2Fcategory
   "success": true,
   "category": "movies",
   "categoryName": "Movies",
-  "results": [ { "id": "123", "title": "Forgotten Island", "url": "/movies/forgotten-island", "poster": "https://…/island.jpg" } ],
+  "results": [ { "id": "123", "title": "Forgotten Island", "url": "/movies/forgotten-island", "poster": "https://…" } ],
   "pagination": {
     "currentPage": 1, "totalPages": 42, "hasNextPage": true, "hasPrevPage": false
   }
@@ -826,14 +1032,14 @@ curl "https://<your-host>/api/s_movies?url=https%3A%2F%2Ftooniboy.xyz%2Fcategory
 
 ### `GET /api/proxy`
 
-Safe same-origin HTML proxy — the catch-all fallback for paths that have no JSON
-scraper. Handler: [`api/proxy.js`](api/proxy.js).
+Safe same-origin HTML proxy — the catch-all fallback for paths that have no
+JSON scraper. Handler: [`api/proxy.js`](api/proxy.js).
 
 - `GET /api/proxy?path=/some/page/` proxies `BASE_URL + /some/page/`
 - **Any unmatched path** (`GET /foo/bar`) is rewritten to `/api/proxy?path=/foo/bar`
 
-Only paths on the configured upstream origin are allowed (no absolute foreign URLs,
-no credentials) — anything else is `400`. Upstream failures return `502`.
+Only paths on the configured upstream origin are allowed (absolute foreign URLs
+and embedded credentials → `400`); upstream request failures → `502`.
 
 ```bash
 curl "https://<your-host>/api/proxy?path=/contact/"
@@ -841,7 +1047,8 @@ curl "https://<your-host>/anything/else"   # same thing via the catch-all
 ```
 
 The response body is the upstream page verbatim (with its `Content-Type`), plus
-`Access-Control-Allow-Origin: *` and a 5-minute shared cache on success.
+`Access-Control-Allow-Origin: *` and a 5-minute shared cache on success
+(`no-store` on errors).
 
 ---
 
@@ -849,11 +1056,12 @@ The response body is the upstream page verbatim (with its `Content-Type`), plus
 
 | Status | When | Body |
 |---|---|---|
-| `400` | missing/invalid parameter, invalid proxy path | `{"success":false,"error":"…"}` |
-| `404` | unknown upstream category (`/category/…`) | `{"success":false,"error":"Category not found."}` |
+| `400` | missing/invalid parameter (`q`, `slug`, `path`, `letter`, `cast`, `url`, `type`, `page`), invalid proxy/stream target | `{"success":false,"error":"…"}` |
+| `403` | `/api/stream` refused by an upstream anti-bot wall after the automatic retry (also `429`/`503` mirrored from upstream) | `{"success":false,"status":"blocked","blockedBy":"…","error":"…"}` |
+| `404` | unknown category (`/category/…`) or cast page | `{"success":false,"error":"Category not found."}` / `"Cast page not found."` |
 | `405` | any method other than `GET`/`HEAD`/`OPTIONS` | `{"success":false,"error":"Method not allowed. Use GET."}` |
 | `500` | scrape/parse failure (message contains `HTTP <code>` when upstream failed) | `{"success":false,"error":"…"}` |
-| `502` | proxy upstream request failed | `{"success":false,"error":"Upstream request failed: …"}` |
+| `502` | `/api/proxy` or `/api/stream` upstream request failed | `{"success":false,"error":"…"}` |
 
 ---
 
@@ -861,17 +1069,18 @@ The response body is the upstream page verbatim (with its `Content-Type`), plus
 
 ```bash
 npm install
-npm test          # node --test (mocked HTML fixtures, no network)
-npm run serve     # run the whole API locally without Vercel (PORT=3000)
-vercel dev        # local dev server
+npm test          # node --test — 54 tests across 11 suites, mocked HTML fixtures (no network)
+npm run serve     # run the whole API locally without Vercel (0.0.0.0:$PORT, default 3000)
+vercel dev        # local dev server (Vercel CLI, uses vercel.json rewrites)
 vercel            # deploy
+npm run deploy    # alias of `vercel`
 ```
 
 ### Verifying a live deployment
 
-Unit tests use mocked HTML fixtures — they prove the parsers, not production
-reliability. To verify an actual deployment (upstream site, embed hosts, and
-playback data included), run the smoke checker against it:
+Unit tests prove the parsers, not production reliability. To verify an actual
+deployment (upstream site, embed hosts, and playback data included), run the
+smoke checker against it:
 
 ```bash
 npm run smoke -- https://your-app.vercel.app "one piece"
@@ -894,9 +1103,10 @@ no other changes needed.
 api/            one Edge handler per endpoint (rewritten onto by vercel.json)
 lib/scrape.js   fetchPage()/fetchUrl() — native fetch + browser-like headers
 lib/embed.js    embed-chain resolution (nested wrappers → direct media)
-lib/helper.js   HTML parsing, media-item & pagination extraction, json()/guardMethod()
+lib/helper.js   HTML parsing, media-item & pagination extraction,
+                extractScheduleObj() (inline scheduleObj script), json()/guardMethod()
 src/config.js   BASE_URL constant
 scripts/        serve.mjs (local server) and smoke.mjs (live deployment check)
-test/           node:test suites with HTML fixtures
+test/           node:test suites with HTML fixtures (54 tests)
 vercel.json     pretty-path rewrites, function limits (1024 MB / 60 s)
 ```

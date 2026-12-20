@@ -65,8 +65,11 @@ test('falls back to direct media URLs when the page has no iframe', async () => 
     assert.equal(body.result.iframe_src, null);
     assert.equal(body.result.video_url, 'https://cdn.example/video/stream.mp4');
     assert.equal(body.result.redirect_target, 'https://cdn.example/video/stream.mp4');
-    // stream_url points players at the CORS media proxy.
-    const expectedStreamUrl = `https://api.example/api/stream?url=${encodeURIComponent('https://cdn.example/video/stream.mp4')}`;
+    // stream_url points players at the CORS media proxy, carrying the player
+    // page as Referer for hotlink-protected hosts.
+    const expectedStreamUrl =
+      `https://api.example/api/stream?url=${encodeURIComponent('https://cdn.example/video/stream.mp4')}` +
+      `&referer=${encodeURIComponent('https://embed.example/w/y')}`;
     assert.equal(body.stream_url, expectedStreamUrl);
     assert.equal(body.result.stream_url, expectedStreamUrl);
   } finally {
@@ -238,5 +241,94 @@ test('reports resolved and no-media statuses distinctly', async () => {
     assert.equal(body.status, 'no-media');
   } finally {
     mock.restore();
+  }
+});
+
+/* ── Anti-bot behaviour ─────────────────────────────────────────── */
+
+test('sends a Referer chain and persists cookies across same-host hops', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    calls.push({ href: url.href, headers: init.headers || {} });
+    if (url.href === 'https://embed.example/w/x') {
+      return new Response('<iframe data-src="/e/inner"></iframe>', {
+        status: 200,
+        headers: { 'content-type': 'text/html', 'set-cookie': 'sess=abc123; Path=/' },
+      });
+    }
+    if (url.href === 'https://embed.example/e/inner') {
+      return new Response('<iframe src="https://cdn.example/video/stream.mp4"></iframe>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+  try {
+    const body = await (await embedHandler(new Request(
+      `https://api.example/api/embed?url=${encodeURIComponent('https://embed.example/w/x')}&json=1`
+    ))).json();
+    assert.equal(body.status, 'resolved');
+    assert.equal(body.video_url, 'https://cdn.example/video/stream.mp4');
+    assert.equal(calls.length, 2);
+    // First hop is a direct navigation (no referer); later hops referer their parent page.
+    assert.equal(calls[0].headers.Referer, undefined);
+    assert.equal(calls[1].headers.Referer, 'https://embed.example/w/x');
+    // Cookie set on hop 1 is replayed on hop 2 (same host).
+    assert.match(calls[1].headers.Cookie || '', /sess=abc123/);
+    // Browser context headers are present and accurate.
+    assert.equal(calls[1].headers['Sec-Fetch-Dest'], 'document');
+    assert.equal(calls[1].headers['Sec-Fetch-Site'], 'same-origin');
+    assert.equal(calls[0].headers['Sec-Fetch-Site'], 'none');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('forwards the referer parameter on the first hop', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push(init.headers || {});
+    return new Response('<html><body><script>var f = { file: "https://cdn.example/v.mp4" };</script></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    });
+  };
+  try {
+    const body = await (await embedHandler(new Request(
+      `https://api.example/api/embed?url=${encodeURIComponent('https://vid.example/e/1')}` +
+      `&referer=${encodeURIComponent('https://tooniboy.xyz/episode/cool-show-1x1/')}&json=1`
+    ))).json();
+    assert.equal(body.status, 'resolved');
+    assert.equal(calls[0].Referer, 'https://tooniboy.xyz/episode/cool-show-1x1/');
+    assert.equal(calls[0]['Sec-Fetch-Site'], 'cross-site');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('reports anti-bot challenge walls as blocked instead of unreachable', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    '<html><head><title>Just a moment...</title></head><body><div id="cf-chl-test">checking your browser</div></body></html>',
+    { status: 403, headers: { 'content-type': 'text/html', 'server': 'cloudflare' } },
+  );
+  try {
+    const response = await embedHandler(new Request(
+      `https://api.example/api/embed?url=${encodeURIComponent('https://vid.example/e/1')}&json=1`
+    ));
+    const body = await response.json();
+    // The resolver answers 200 with the classification in the payload.
+    assert.equal(response.status, 200);
+    assert.equal(body.status, 'blocked');
+    assert.equal(body.blocked_by, 'cloudflare');
+    assert.equal(body.result.status, 'blocked');
+    assert.equal(body.stream_url, null);
+    assert.equal(body.redirect_target, 'https://vid.example/e/1');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

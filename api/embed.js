@@ -46,13 +46,24 @@ export default async function handler(req) {
     if (trid)   urlObj.searchParams.set('trid',   trid);
     if (trtype) urlObj.searchParams.set('trtype', trtype);
 
+    // Optional player-page Referer for the first hop (hotlink-protected hosts
+    // check where the iframe came from).
+    let referer = null;
+    const rawReferer = searchParams.get('referer');
+    if (rawReferer) {
+      try {
+        const parsed = new URL(rawReferer);
+        if (/^https?:$/.test(parsed.protocol)) referer = parsed.href;
+      } catch { /* ignore unparseable referer */ }
+    }
+
     const fullUrl = urlObj.toString();
     // Stay inside the serverless wall-clock limit: resolve hops are time-boxed
     // so the handler answers with what it has instead of hitting the platform
     // limit and returning a non-CORS error page.
-    const resolved = await resolveEmbed(fullUrl, { timeoutMs: 20_000, fetchTimeoutMs: 10_000 });
+    const resolved = await resolveEmbed(fullUrl, { timeoutMs: 20_000, fetchTimeoutMs: 10_000, referer });
     const apiBase = new URL(req.url).origin;
-    const streamUrl = resolved.video_url ? streamProxyUrl(resolved.video_url, apiBase) : null;
+    const streamUrl = resolved.video_url ? streamProxyUrl(resolved.video_url, apiBase, resolved.resolved_url) : null;
 
     if (wantJson) {
       return json({
@@ -60,7 +71,8 @@ export default async function handler(req) {
         resolved_url: fullUrl,
         // Playable targets, also mirrored at the top level for consumers that
         // do not want to dig into `result`. Every URL is absolute.
-        status:           resolved.status, // resolved | no-media | dead | unreachable
+        status:           resolved.status, // resolved | blocked | no-media | dead | unreachable
+        blocked_by:       resolved.blocked_by, // cloudflare | challenge | bot-wall | rate-limit | null
         iframe_src:      resolved.iframe_src,
         video_url:       resolved.video_url,
         // CORS-safe playback URL for video_url — route hls.js / players to
@@ -68,8 +80,9 @@ export default async function handler(req) {
         stream_url:      streamUrl,
         media_urls:      resolved.media_urls,
         redirect_target: resolved.redirect_target,
-        result:       {
+        result: {
           status:           resolved.status,
+          blocked_by:       resolved.blocked_by,
           iframe_src:      resolved.iframe_src,
           video_url:       resolved.video_url,
           stream_url:      streamUrl,
