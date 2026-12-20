@@ -2,6 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
+import { extractScheduleObj } from '../lib/helper.js';
 
 /**
  * Extract menu structure from HTML
@@ -75,6 +76,29 @@ export function extractFooter(html) {
 export function extractSchedule(html) {
   const schedule = {};
   const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+
+  // Current theme: the SCHEDULE / TIMING widget renders from an inline
+  // `scheduleObj` JSON literal — no per-day DOM panes exist in the markup.
+  const fromScript = extractScheduleObj(html);
+  if (fromScript) {
+    days.forEach(day => {
+      const raw = Array.isArray(fromScript[day]) ? fromScript[day] : [];
+      const items = raw
+        .filter(item => item && typeof item === 'object')
+        .map(item => ({
+          time: String(item.time ?? '').trim(),
+          description: String(item.title ?? item.show ?? '').trim(),
+          note: String(item.note ?? '').trim(),
+        }))
+        .filter(item => item.time || item.description);
+      schedule[day] = {
+        day: day.charAt(0).toUpperCase() + day.slice(1),
+        items,
+        count: items.length,
+      };
+    });
+    return schedule;
+  }
 
   days.forEach(day => {
     const dayRegex = new RegExp(

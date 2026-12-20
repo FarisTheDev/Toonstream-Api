@@ -1,0 +1,66 @@
+name: probe-tooniboy
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe tooniboy.xyz
+        run: |
+          set -u
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          mkdir -p out
+
+          # Full HTML captures
+          curl -sS -L --max-time 30 -A "$UA" -o out/root.html -w "root %{http_code}\n" "https://tooniboy.xyz/" | tee -a out/status.txt
+          curl -sS -L --max-time 30 -A "$UA" -o out/home.html -w "home %{http_code}\n" "https://tooniboy.xyz/home" | tee -a out/status.txt
+
+          # Candidate schedule paths (status probe)
+          printf '%s\n' \
+            /schedule /schedule/ /timing /timing/ /timings /timings/ \
+            /timetable /timetable/ /calendar /calendar/ \
+            /weekly-schedule /weekly-schedule/ \
+            /schedule-timing /schedule-timing/ /timing-schedule /timing-schedule/ \
+            /estimated-schedule /estimated-schedule/ \
+            /estimated-times /estimated-times/ /estimated-times-schedule \
+            /release-schedule /release-schedule/ \
+            /episode-schedule /episode-schedule/ \
+            /anime-schedule /anime-schedule/ \
+            /airing-schedule /airing-schedule/ \
+            /schedules /schedules/ /dub-schedule /dub-schedule/ \
+            /daily-schedule /daily-schedule/ /day-schedule \
+            /new-episodes /new-episodes/ /upcoming /upcoming/ \
+            /page/schedule /page/timing /page/weekly-schedule \
+            /page/schedule-timing /page/estimated-schedule \
+            /home/schedule /home/timing \
+            /sitemap.xml /sitemap_index.xml /wp-sitemap.xml /sitemap \
+            /page/sitemap /robots.txt \
+            | while IFS= read -r path; do
+                code=$(curl -sS -o /dev/null -L --max-time 20 -A "$UA" -w "%{http_code}" "https://tooniboy.xyz${path}" 2>/dev/null || echo ERR)
+                echo "$code $path" >> out/status.txt
+              done
+
+          # Extract hints from captured HTML
+          {
+            echo "--- schedule mentions in home.html ---"
+            grep -io '.\{80\}schedule.\{80\}' out/home.html || true
+            echo "--- timing mentions in home.html ---"
+            grep -io '.\{80\}timing.\{80\}' out/home.html || true
+            echo "--- script srcs ---"
+            grep -oE '<script[^>]+src="[^"]+"' out/home.html || true
+            echo "--- all hrefs in home.html ---"
+            grep -oE 'href="[^"]+"' out/home.html | sort -u || true
+            echo "--- nav/header snippet ---"
+            grep -io '<nav[^>]*>.\{0,2000\}' out/home.html | head -c 3000 || true
+          } > out/hints.txt 2>&1 || true
+
+          sort -u out/status.txt -o out/status.txt || true
+          cat out/status.txt
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: tooniboy-probe
+          path: out/

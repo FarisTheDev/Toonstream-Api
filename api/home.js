@@ -8,6 +8,7 @@ import {
   scrapePostList,
   scrapeNamedMediaList,
   extractLinks,
+  extractScheduleObj,
   json,
   guardMethod,
 } from '../lib/helper.js';
@@ -67,8 +68,24 @@ function scrapeSchedule(html) {
   const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
   const schedule = Object.fromEntries(days.map(day => [day, []]));
 
-  // Legacy widget markup. The current /home page may not publish a schedule;
-  // in that case the stable weekday keys are retained with empty arrays.
+  // Current theme: the widget hydrates from an inline `scheduleObj` JSON
+  // literal — the DOM itself never contains the entries.
+  const fromScript = extractScheduleObj(html);
+  if (fromScript) {
+    for (const day of days) {
+      const items = Array.isArray(fromScript[day]) ? fromScript[day] : [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const time = String(item.time ?? '').trim();
+        const show = String(item.title ?? item.show ?? '').trim();
+        if (!time && !show) continue;
+        schedule[day].push({ time, show, note: String(item.note ?? '').trim() });
+      }
+    }
+    return schedule;
+  }
+
+  // Legacy widget markup (older deployments kept entries in tab panes).
   const paneRe = /<(?:div|section)\b(?=[^>]*\bclass=["'][^"']*custom-tab-pane)[^>]*\bid=["'](\w+)["'][^>]*>([\s\S]*?)(?=<(?:div|section)\b[^>]*class=["'][^"']*custom-tab-pane|<\/div>\s*<\/div>)/gi;
   for (const match of html.matchAll(paneRe)) {
     const day = match[1].toLowerCase();

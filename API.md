@@ -166,7 +166,7 @@ curl https://<your-host>/home
     "latestSeries":   [ /* Media item */ ],
     "latestMovies":   [ /* Media item */ ],
     "schedule": {
-      "monday": [ { "time": "20:00", "show": "…" } ],
+      "monday": [ { "time": "20:00", "show": "…", "note": "NEW EPISODE" } ],
       "tuesday": [], "wednesday": [], "thursday": [], "friday": [], "saturday": [], "sunday": []
     },
     "alphabetNav": [ { "letter": "A", "url": "…", "active": false } ]
@@ -179,6 +179,11 @@ curl https://<your-host>/home
 ```
 
 > The weekly `schedule` keeps all seven weekday keys even when the upstream page publishes no schedule (empty arrays).
+> On the current theme the entries are not in the HTML DOM at all — the
+> `SCHEDULE / TIMING` widget hydrates client-side from an inline
+> `const scheduleObj = {…}` script tag, which the parser reads directly
+> (`extractScheduleObj` in [`lib/helper.js`](lib/helper.js)). The legacy
+> tab-pane markup remains supported as a fallback.
 
 ---
 
@@ -737,7 +742,7 @@ curl "https://<your-host>/api/scrape?s=one+piece"        # chrome of a search pa
   "data": {
     "menu":         [ { "id": "12", "title": "Home", "url": "/", "children": [ { "id": "13", "url": "…", "title": "…" } ] } ],
     "footer":       [ { "id": "1", "title": "Privacy", "url": "…" } ],
-    "schedule":     { "monday": [ { "time": "20:00", "show": "…" } ] },
+    "schedule":     { "monday": [ { "time": "20:00", "show": "…", "note": "NEW EPISODE" } ] },
     "randomSeries": [ /* Media item */ ],
     "randomMovies": [ /* Media item */ ]
   }
@@ -774,7 +779,7 @@ Full response (no `section`):
     "logo":         { "url": "…", "image": "…", "alt": "…" },
     "menu":         [ { "id": 12, "title": "…", "url": "…", "hasChildren": true, "children": [ … ] } ],
     "footer":       [ { "id": 1, "title": "…", "url": "…", "rel": null } ],
-    "schedule":     { "monday": { "day": "Monday", "items": [ { "time": "20:00", "description": "…" } ], "count": 1 } },
+    "schedule":     { "monday": { "day": "Monday", "items": [ { "time": "20:00", "description": "…", "note": "NEW EPISODE" } ], "count": 1 } },
     "randomSeries": [ { "id": 123, "title": "…", "rating": 8.7, "image": "…", "imageAlt": "…", "url": "…", "type": "series", "categories": [], "year": 2020 } ],
     "randomMovies": [ … ],
     "copyright":    { "disclaimer": "…", "copyright": "…" },

@@ -2,7 +2,7 @@
 export const config = { runtime: 'edge' };
 
 import { fetchPage } from '../lib/scrape.js';
-import { extractLinks, scrapeNamedMediaList, json, guardMethod } from '../lib/helper.js';
+import { extractLinks, scrapeNamedMediaList, extractScheduleObj, json, guardMethod } from '../lib/helper.js';
 
 function parseMenu(html) {
   const data = [];
@@ -46,6 +46,24 @@ function parseFooter(html) {
 function parseSchedule(html) {
   const schedule = {};
   const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+
+  // Current theme: entries live only inside the inline `scheduleObj` JSON
+  // literal that hydrates the SCHEDULE / TIMING widget client-side.
+  const fromScript = extractScheduleObj(html);
+  if (fromScript) {
+    for (const day of days) {
+      const items = Array.isArray(fromScript[day]) ? fromScript[day] : [];
+      schedule[day] = items
+        .filter(item => item && typeof item === 'object')
+        .map(item => ({
+          time: String(item.time ?? '').trim(),
+          show: String(item.title ?? item.show ?? '').trim(),
+          note: String(item.note ?? '').trim(),
+        }))
+        .filter(item => item.time || item.show);
+    }
+    return schedule;
+  }
 
   // Older tab panes.
   const paneRe = /<(?:div|section)\b[^>]*\bid=["'](monday|tuesday|wednesday|thursday|friday|saturday|sunday)["'][^>]*>([\s\S]*?)(?=<(?:div|section)\b[^>]*\bid=["'](?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)["']|<\/div>\s*<\/div>)/gi;
