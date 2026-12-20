@@ -440,7 +440,12 @@ export async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
       // Any server page that we could not reduce to direct media is still a
       // real player page a browser can embed (that is how the source site
       // plays them); `status` says whether the API could vouch for it.
-      playback: streamUrl ? 'stream' : server.originalSrc ? 'iframe' : null,
+      playback: streamUrl
+        ? 'stream'
+        // A parked/expired or offline host has nothing to embed either.
+        : server.originalSrc && !['dead', 'unreachable'].includes(resolved[index]?.status ?? '')
+          ? 'iframe'
+          : null,
       streamUrl,
     };
   });

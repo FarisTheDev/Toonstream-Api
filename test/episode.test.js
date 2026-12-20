@@ -213,8 +213,8 @@ test('iframe servers pair lazy player iframes with tab switchers', async () => {
     assert.deepEqual(servers.map(server => server.displayNumber), [1, 2, 3]);
     assert.equal(servers[0].isActive, true);
     assert.equal(servers[1].isActive, false);
-    // Player pages that only build their source at runtime are iframe targets.
-    assert.deepEqual(servers.map(server => server.playback), ['iframe', 'iframe', 'iframe']);
+    // Hosts that answer 404 are not embeddable — nothing to show the user.
+    assert.deepEqual(servers.map(server => server.playback), [null, null, null]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -241,4 +241,27 @@ test('iframe servers fall back to every player iframe when no server list exists
 test('iframe servers still resolve download-only pages to download links', async () => {
   const servers = await scrapeIframeServers(episodeHtml, 'https://tooniboy.xyz/episode/x-4x2/', 'https://api.example');
   assert.deepEqual(servers, []);
+});
+
+test('runtime-only player pages are marked for iframe playback, parked hosts are not', async () => {
+  const html = `<html><body>
+    <div><iframe src="https://ravok.example/video/abc"></iframe></div>
+    <div><iframe data-src="https://gone.example/v/def/"></iframe></div>
+  </body></html>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    // ravok.example serves a real player page (no static media);
+    // gone.example is offline.
+    if (url.host === 'ravok.example') return new Response('<html><body>player</body></html>', { status: 200 });
+    return new Response('nope', { status: 404 });
+  };
+  try {
+    const servers = await scrapeIframeServers(html, 'https://tooniboy.xyz/episode/x-1x1/', 'https://api.example');
+    assert.deepEqual(servers.map(server => server.playback), ['iframe', null]);
+    assert.equal(servers[0].streamUrl, null);
+    assert.equal(servers[0].status, 'no-media');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
