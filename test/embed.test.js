@@ -409,3 +409,28 @@ test('resolveEmbed follows JavaScript and meta-refresh redirects', async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test('resolveEmbed follows a redirect held in a variable (vidara-style)', async () => {
+  const shell = `<html><head><script>
+    (function () {
+      var MIRROR = 'https://mirror.example/e/abc123';
+      try { window.location.replace(MIRROR); } catch (e) { window.location.replace(MIRROR); }
+    })();
+  </script></head><body>Loading…</body></html>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.host === 'mirror.example') {
+      return new Response('<html><body><script>var streaming_url="https://cdn.example/x/master.m3u8";</script></body></html>', { status: 200 });
+    }
+    return new Response(shell, { status: 200 });
+  };
+  try {
+    const resolved = await resolveEmbed('https://vidara.example/e/abc123');
+    assert.equal(resolved.status, 'resolved');
+    assert.equal(resolved.video_url, 'https://cdn.example/x/master.m3u8');
+    assert.equal(resolved.diagnostics.hops, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
