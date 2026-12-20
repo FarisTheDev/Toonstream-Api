@@ -13,7 +13,7 @@ upstream page with browser-like headers, parses the HTML, and returns JSON.
 | **CORS** | every response carries `Access-Control-Allow-Origin: *` |
 | **Caching** | `200` → `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`; errors → `no-store` |
 | **Limits** | 1024 MB / 60 s per function (`vercel.json`); page fetches time out after 30 s (10 s per embed hop, 25 s for the stream proxy) |
-| **Anti-bot** | browser-faithful headers, `Referer`/`Origin` chains across embed hops, per-host cookie persistence, Cloudflare/challenge classification, and one automatic bypass retry in `/api/stream` |
+| **Anti-bot** | browser-faithful headers, `Referer`/`Origin` chains across embed hops, per-host cookie persistence, Cloudflare/challenge classification, packed-script (`eval(function(p,a,c,k,e,d)…)`) unpacking for JW Player-style pages, and one automatic bypass retry in `/api/stream` |
 | **Auth** | none — the API is open |
 
 ---
@@ -491,7 +491,7 @@ curl https://<your-host>/episode/one-piece-1x1
 |---|---|
 | `resolved` | embed chain resolved to direct media (`src` is playable) |
 | `blocked` | anti-bot wall (Cloudflare/captcha/bot check) refused the embed host |
-| `no-media` | page loaded but exposes nothing streamable (typically JS-only players) |
+| `no-media` | page loaded but exposes nothing streamable — the player builds its source at runtime over JS/WebSocket, so no URL exists to extract. `src` is still the player page: embed it in an `<iframe>` as a fallback |
 | `dead` | host says the video is expired/removed, or the domain is parked |
 | `unreachable` | embed host did not respond |
 | `timeout` | resolution exceeded the per-server deadline |
