@@ -379,3 +379,33 @@ test('packed config media rejects player chrome and ads', () => {
   const text = '{"file":"https://cdn.example/player/jwplayer.js","src":"https://www.google-analytics.com/x","source":"https://cdn.example/v/1/a/b"}';
   assert.deepEqual(extractPackedConfigMedia(text, 'https://host.example/'), ['https://cdn.example/v/1/a/b']);
 });
+
+// voe.sx and similar hosts answer 200 with a JS-only redirect ("window.location
+// .href = 'https://<clone>/<id>'"). Without executing JS the page looks empty.
+test('resolveEmbed follows JavaScript and meta-refresh redirects', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.host === 'voe.example') {
+      return new Response(
+        `<html><body><script>window.location.href = 'https://clone.example/${url.pathname.slice(1)}';</script></body></html>`,
+        { status: 200 },
+      );
+    }
+    if (url.host === 'meta.example') {
+      return new Response('<html><head><meta http-equiv="refresh" content="0;url=https://clone.example/m1"></head></html>', { status: 200 });
+    }
+    return new Response('<html><body><script>var src="https://cdn.example/clone/master.m3u8";</script></body></html>', { status: 200 });
+  };
+  try {
+    const js = await resolveEmbed('https://voe.example/abc123');
+    assert.equal(js.status, 'resolved');
+    assert.equal(js.video_url, 'https://cdn.example/clone/master.m3u8');
+
+    const meta = await resolveEmbed('https://meta.example/go');
+    assert.equal(meta.status, 'resolved');
+    assert.equal(meta.diagnostics.hops, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
