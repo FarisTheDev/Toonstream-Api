@@ -1,0 +1,82 @@
+name: Deploy to Vercel
+
+# Merging to main used to update the repo but NOT the live API, so fixes never
+# reached https://toon-stream-api.vercel.app. This workflow deploys production
+# on every push to main (and on demand), so merged code always ships.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   VERCEL_TOKEN       — https://vercel.com/account/tokens
+#   VERCEL_ORG_ID      — team/user id, printed by `vercel link` (.vercel/project.json)
+#   VERCEL_PROJECT_ID  — project id, printed by `vercel link` (.vercel/project.json)
+# Without them the job skips with a notice instead of failing your build.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Build & deploy production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deploy credentials
+        id: gate
+        run: |
+          if [ -n "${{ secrets.VERCEL_TOKEN }}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Vercel deploy skipped::Add VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID repository secrets to enable automatic production deploys."
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.configured == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          node-version: 20
+
+      - name: Install
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          npm install --no-audit --no-fund
+          npm install --global vercel@latest
+
+      - name: Test
+        if: steps.gate.outputs.configured == 'true'
+        run: npm test
+
+      - name: Pull Vercel environment
+        if: steps.gate.outputs.configured == 'true'
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Build
+        if: steps.gate.outputs.configured == 'true'
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Deploy
+        if: steps.gate.outputs.configured == 'true'
+        id: deploy
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          url="$(vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "### Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test the live deployment
+        if: steps.gate.outputs.configured == 'true'
+        run: npm run smoke -- "${{ steps.deploy.outputs.url }}" "one piece"

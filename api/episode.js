@@ -290,24 +290,98 @@ async function fetchEmbedUrl(originalUrl, referer = null) {
   }
 }
 
-async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
-  const iframes = extractHtmlElements(html, 'iframe', { includeAncestors: true });
-  const iframeMap = new Map();
-  for (const iframe of iframes) {
-    const option = iframe.ancestors.find(ancestor => /options-(\d+)/i.test(ancestor.attrs.id || ''));
-    const id = option?.attrs.id?.match(/options-(\d+)/i)?.[1];
+// iframe src attributes that can carry a player URL, in priority order.
+const IFRAME_SRC_ATTRS = ['src', 'data-src', 'data-lazy-src', 'data-embed', 'data-original', 'data-url'];
+
+// Social/chrome widgets that are never video players.
+const PLAYER_IFRAME_DENY_RE = /(?:facebook\.com\/plugins|platform\.twitter|recaptcha|google\.com\/(?:maps|recaptcha)|gravatar|disqus|doubleclick|googletagmanager|addthis|sharethis)/i;
+
+/** Every playable-looking iframe on a page, de-duplicated, in document order. */
+function playerIframes(html, pageUrl = '') {
+  const out = [];
+  const seen = new Set();
+  for (const iframe of extractHtmlElements(html, 'iframe', { includeAncestors: true })) {
+    const raw = IFRAME_SRC_ATTRS.map(attr => iframe.attrs[attr]).find(Boolean);
     // Clean entity-encoded srcs and resolve relative ones, otherwise the embed
     // lookup (and the player) receives an unusable URL.
-    const src = absolutizeUrl(
-      iframe.attrs.src || iframe.attrs['data-src'] || iframe.attrs['data-lazy-src'],
-      pageUrl
-    );
-    if (id && src) iframeMap.set(id, src);
+    const src = absolutizeUrl(raw, pageUrl);
+    if (!src || PLAYER_IFRAME_DENY_RE.test(src) || seen.has(src)) continue;
+    seen.add(src);
+    out.push({ iframe, src });
+  }
+  return out;
+}
+
+/** 'https://ravok.buzz/video/x' → 'Ravok' (used when a host ships no label). */
+function hostLabel(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '');
+    const parts = host.split('.');
+    const label = parts.length > 1 ? parts[parts.length - 2] : host;
+    return label ? label.charAt(0).toUpperCase() + label.slice(1) : '';
+  } catch {
+    return '';
+  }
+}
+
+function iframeLabel(iframe, src) {
+  const attrs = iframe?.attrs || {};
+  const declared = [attrs.title, attrs['data-name'], attrs['data-server'], attrs['data-provider'], attrs.name]
+    .map(value => cleanText(value || ''))
+    .find(value => value && value.length <= 40 && !/^iframe$/i.test(value));
+  return declared || hostLabel(src);
+}
+
+/** Numeric key of a server switcher (`#options-1`, `tab="ln0"`, `data-tab="2"`). */
+function serverTabKey(attrs = {}) {
+  for (const value of [attrs.tab, attrs['data-tab'], attrs.href, attrs['data-target'], attrs['data-id']]) {
+    const text = String(value || '');
+    const match = text.match(/(?:^|[#\s_-])(?:options?|ln|server|tab)[-_]?(\d+)\s*$/i);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+
+/**
+ * Server switchers that are not `#options-N` anchors — many themes use plain
+ * spans/buttons (`<span tab="ln0" class="btn active">Play</span>`). Without
+ * these the player list is invisible and the API falls back to download links.
+ */
+function serverTabs(html) {
+  const tabs = [];
+  const seen = new Set();
+  for (const element of extractHtmlElements(html, ['a', 'span', 'button', 'li'])) {
+    const attrs = element.attrs || {};
+    if (!attrs.tab && !attrs['data-tab'] && !attrs['data-target'] && !/^#options-\d+$/i.test(attrs.href || '')) continue;
+    const key = serverTabKey(attrs);
+    if (key === null || seen.has(key)) continue;
+    const label = cleanText(element.text);
+    if (!label || label.length > 60) continue;
+    seen.add(key);
+    tabs.push({
+      number: key,
+      name: label.replace(/(?:server|sever)\s*\d+/i, '').trim() || label,
+      isActive: /(?:^|\s)(?:on|active|current|selected)(?:\s|$)/i.test(attrs.class || ''),
+    });
+  }
+  return tabs;
+}
+
+export async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
+  const iframes = playerIframes(html, pageUrl);
+
+  // Layout 1: anchors in the server list point at `#options-N` containers that
+  // hold the matching iframe.
+  const iframeMap = new Map();
+  for (const { iframe, src } of iframes) {
+    const option = iframe.ancestors.find(ancestor => /options-(\d+)/i.test(ancestor.attrs.id || ''));
+    const id = option?.attrs.id?.match(/options-(\d+)/i)?.[1];
+    if (id) iframeMap.set(id, src);
   }
 
   const serverBlock = html.match(/<ul\b[^>]*class=["'][^"']*aa-tbs\s+aa-tbs-video[^"']*["'][^>]*>([\s\S]*?)<\/ul>/i)?.[1] || '';
   const anchors = extractHtmlElements(serverBlock, 'a');
-  const serverData = anchors.flatMap(anchor => {
+  let serverData = anchors.flatMap(anchor => {
     const targetId = anchor.attrs.href?.match(/#(options-\d+)/i)?.[1];
     if (!targetId) return [];
     const text = cleanText(anchor.text);
@@ -323,6 +397,25 @@ async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
       originalSrc: iframeMap.get(key) || '',
     }];
   });
+
+  // Layout 2: tabbed switchers (`tab="ln0"`) with the iframes emitted in the
+  // same order — pair them positionally.
+  // Layout 3: no server list at all; expose every player iframe so playback is
+  // still possible instead of degrading to download links.
+  if (!serverData.length && iframes.length) {
+    const tabs = serverTabs(html);
+    serverData = iframes.map(({ iframe, src }, index) => {
+      const tab = tabs[index];
+      return {
+        serverNumber: tab?.number ?? index + 1,
+        displayNumber: index + 1,
+        name: tab?.name || iframeLabel(iframe, src),
+        targetId: tab ? `ln${tab.number}` : null,
+        isActive: tab ? tab.isActive : index === 0,
+        originalSrc: src,
+      };
+    });
+  }
   const resolved = await Promise.all(serverData.map(server =>
     server.originalSrc
       // The episode page is the Referer a real browser would send when it

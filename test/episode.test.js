@@ -4,6 +4,7 @@ import episodeHandler, {
   parseSeriesMetadata,
   scrapeDownloadServers,
   scrapeEpisodes,
+  scrapeIframeServers,
   scrapeEpisodeInfo,
   scrapeSeasons,
   detectedLanguages,
@@ -169,4 +170,69 @@ test('episode servers resolve embeds against the embed host, not the scraped sit
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+// Real pages from the source site ship player iframes in two shapes that the
+// original `#options-N`-only parser ignored, so the API reported no playable
+// servers (or fell back to download links) and the frontend showed a blank
+// player.
+const tabbedPlayerHtml = `<html><body>
+  <section class="section player">
+    <div class="player-box"><iframe src="https://ravok.buzz/video/438124b4c06f3a5caffab2c07863b617"
+      frameborder="0" allow="encrypted-media" allowfullscreen loading="eager"></iframe></div>
+    <div class="player-box"><iframe data-src="https://vidstreaming.xyz/v/gbn1h0N2Ln05/"
+      frameborder="0" allowfullscreen loading="lazy"></iframe></div>
+    <div class="player-box"><iframe data-src="https://vidstreaming.xyz/v/ThIvpQwHkB9j/"
+      frameborder="0" allowfullscreen loading="lazy"></iframe></div>
+    <div class="widget"><iframe src="https://www.facebook.com/plugins/like.php?href=x"></iframe></div>
+  </section>
+  <div class="server-list">
+    <span tab="ln0" class="btn rtg active">Play</span>
+    <span tab="ln1" class="btn rtg">Vidstream</span>
+    <span tab="ln2" class="btn rtg">Vidstream 2</span>
+  </div>
+</body></html>`;
+
+test('iframe servers pair lazy player iframes with tab switchers', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('nope', { status: 404 });
+  try {
+    const servers = await scrapeIframeServers(tabbedPlayerHtml, 'https://tooniboy.xyz/episode/transformers-prime-1x1/', 'https://api.example');
+    // Social widgets are not players.
+    assert.equal(servers.length, 3);
+    assert.deepEqual(servers.map(server => server.name), ['Play', 'Vidstream', 'Vidstream 2']);
+    assert.deepEqual(servers.map(server => server.originalSrc), [
+      'https://ravok.buzz/video/438124b4c06f3a5caffab2c07863b617',
+      'https://vidstreaming.xyz/v/gbn1h0N2Ln05/',
+      'https://vidstreaming.xyz/v/ThIvpQwHkB9j/',
+    ]);
+    assert.deepEqual(servers.map(server => server.displayNumber), [1, 2, 3]);
+    assert.equal(servers[0].isActive, true);
+    assert.equal(servers[1].isActive, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('iframe servers fall back to every player iframe when no server list exists', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('nope', { status: 404 });
+  try {
+    const html = `<html><body>
+      <div><iframe src="https://ravok.buzz/video/abc"></iframe></div>
+      <div><iframe data-src="https://vidstreaming.xyz/v/def/"></iframe></div>
+    </body></html>`;
+    const servers = await scrapeIframeServers(html, 'https://tooniboy.xyz/episode/x-1x1/', 'https://api.example');
+    assert.equal(servers.length, 2);
+    // Names derive from the embed host when the page provides no labels.
+    assert.deepEqual(servers.map(server => server.name), ['Ravok', 'Vidstreaming']);
+    assert.equal(servers[1].originalSrc, 'https://vidstreaming.xyz/v/def/');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('iframe servers still resolve download-only pages to download links', async () => {
+  const servers = await scrapeIframeServers(episodeHtml, 'https://tooniboy.xyz/episode/x-4x2/', 'https://api.example');
+  assert.deepEqual(servers, []);
 });
