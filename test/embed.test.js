@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import embedHandler from '../api/embed.js';
-import { resolveEmbed, unpackPackedScripts } from '../lib/embed.js';
+import { extractPackedConfigMedia, resolveEmbed, unpackPackedScripts } from '../lib/embed.js';
 
 function mockFetch(htmlByHost) {
   const requested = [];
@@ -356,4 +356,26 @@ test('unpackPackedScripts leaves ordinary pages untouched', () => {
   assert.equal(unpackPackedScripts('<html><body><iframe src="https://x.example/a"></iframe></body></html>'), '');
   // A malformed/hostile packer is ignored rather than thrown.
   assert.equal(unpackPackedScripts('eval(function(p,a,c,k,e,d){}'), '');
+});
+
+// Signed CDN paths from packed JW configs often have no file extension, so
+// extension-based matching alone reports 'no-media' for a perfectly playable
+// server. Player source keys are read directly (chrome/ads are rejected).
+test('resolveEmbed reads extensionless media from unpacked player source keys', async () => {
+  const packed = `eval(function(p,a,c,k,e,d){e=function(c){return(c<a?'':e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):c.toString(36))};if(!''.replace(/^/,String)){while(c--){d[e(c)]=k[c]||e(c)}k=[function(e){return d[e]}];e=function(){return'\\\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+e(c)+'\\\\b','g'),k[c])}}return p}('0("p").1({2:[{3:"4"}]});',62,5,'jwplayer|setup|sources|file|https:\\\\/\\\\/cdn30.example\\\\/v\\\\/tf1\\\\/9d2a\\\\/q8'.split('|'),0,{}))`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(`<html><body><script>${packed}</script></body></html>`, { status: 200 });
+  try {
+    const resolved = await resolveEmbed('https://ravok.example/video/abc123');
+    assert.equal(resolved.status, 'resolved');
+    assert.equal(resolved.video_url, 'https://cdn30.example/v/tf1/9d2a/q8');
+    assert.deepEqual(resolved.diagnostics.hops, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('packed config media rejects player chrome and ads', () => {
+  const text = '{"file":"https://cdn.example/player/jwplayer.js","src":"https://www.google-analytics.com/x","source":"https://cdn.example/v/1/a/b"}';
+  assert.deepEqual(extractPackedConfigMedia(text, 'https://host.example/'), ['https://cdn.example/v/1/a/b']);
 });
