@@ -485,6 +485,15 @@ curl https://<your-host>/episode/one-piece-1x1
 }
 ```
 
+**Server `playback` field** — how to play a server, decided for you:
+
+| `playback` | meaning | frontend action |
+|---|---|---|
+| `stream` | direct media was resolved | give `streamUrl` to hls.js / `<video>` |
+| `iframe` | the player page builds its own source at runtime (JW Player, WebSocket/p2p players) — no static URL exists | set an `<iframe src="{src}">`; `status` warns if the API could not verify it |
+| `download` | a download link, not a player | offer it as a link |
+| `null` | nothing usable | skip the server |
+
 **Server `status` values** — use them to skip unplayable servers:
 
 | status | meaning |

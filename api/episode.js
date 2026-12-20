@@ -246,6 +246,7 @@ function scrapeDownloadServers(html, pageUrl = '') {
       originalSrc: absoluteSrc,
       src: absoluteSrc,
       status: 'direct',
+      playback: 'download',
       streamUrl: null,
     });
   }
@@ -423,18 +424,26 @@ export async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
       ? withDeadline(fetchEmbedUrl(server.originalSrc, pageUrl || null), EMBED_DEADLINE_MS, { src: null, status: 'timeout', videoUrl: null })
       : Promise.resolve(null)
   ));
-  return serverData.map((server, index) => ({
-    ...server,
-    src: resolved[index]?.src || server.originalSrc,
-    status: resolved[index]?.status ?? 'no-media',
-    // CORS-safe playback URL for the resolved media (null unless direct
-    // media was found) — route hls.js / players through /api/stream.
-    // The embed page is passed as Referer: it is the player page the media
-    // host expects when it enforces hotlink protection.
-    streamUrl: resolved[index]?.videoUrl
+  return serverData.map((server, index) => {
+    const streamUrl = resolved[index]?.videoUrl
       ? streamProxyUrl(resolved[index].videoUrl, apiBase, server.originalSrc || undefined)
-      : null,
-  }));
+      : null;
+    return {
+      ...server,
+      src: resolved[index]?.src || server.originalSrc,
+      status: resolved[index]?.status ?? 'no-media',
+      // How the frontend should play this server:
+      //   'stream' — hand `streamUrl` to hls.js/video
+      //   'iframe' — the player page resolves its own source at runtime
+      //              (JW Player/WebSocket setups); embed `src` in an iframe
+      //   null     — nothing playable was found (dead/unreachable/blocked)
+      // Any server page that we could not reduce to direct media is still a
+      // real player page a browser can embed (that is how the source site
+      // plays them); `status` says whether the API could vouch for it.
+      playback: streamUrl ? 'stream' : server.originalSrc ? 'iframe' : null,
+      streamUrl,
+    };
+  });
 }
 
 async function scrapeServers(html, pageUrl = '', apiBase = '') {
