@@ -72,6 +72,8 @@ test('episode parsers read current season, episode labels, title, and download s
   assert.equal(servers[0].src, 'https://video.example/ruby');
   assert.deepEqual(servers[0].languages, ['English', 'Hindi', 'Japanese']);
   assert.equal(servers[0].quality, '1080p');
+  // Download links are not playable players — tell the frontend how to use them.
+  assert.equal(servers[0].playback, 'download');
 });
 
 test('normalizes the source site\'s Japaneses label to Japanese', () => {
@@ -154,6 +156,8 @@ test('episode servers resolve embeds against the embed host, not the scraped sit
     // playable stream, not the wrapper page.
     assert.equal(body.data.servers[0].originalSrc, 'https://embed.example/e/1?tok=a&lang=en');
     assert.equal(body.data.servers[0].src, 'https://cdn.example/master.m3u8');
+    // Direct media → the frontend hands streamUrl to hls.js.
+    assert.equal(body.data.servers[0].playback, 'stream');
     // streamUrl routes players through the CORS media proxy for HLS playback,
     // carrying the embed page as Referer (hotlink-protected hosts require it).
     assert.equal(
@@ -209,6 +213,8 @@ test('iframe servers pair lazy player iframes with tab switchers', async () => {
     assert.deepEqual(servers.map(server => server.displayNumber), [1, 2, 3]);
     assert.equal(servers[0].isActive, true);
     assert.equal(servers[1].isActive, false);
+    // Player pages that only build their source at runtime are iframe targets.
+    assert.deepEqual(servers.map(server => server.playback), ['iframe', 'iframe', 'iframe']);
   } finally {
     globalThis.fetch = originalFetch;
   }
