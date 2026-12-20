@@ -17,6 +17,10 @@ export default async function handler(req) {
     const { searchParams } = new URL(req.url);
     const rawUrl   = searchParams.get('url');
     const wantJson = searchParams.get('json') === '1';
+    // Dry-run diagnostics: shows what the resolver actually saw (hop count,
+    // upstream status, how many bytes of packed scripts were decoded) so a
+    // stubborn host can be debugged without guessing. Off unless asked for.
+    const wantDebug = searchParams.get('debug') === '1';
 
     if (!rawUrl)
       return json({ success: false, error: 'url parameter is required' }, 400);
@@ -80,6 +84,7 @@ export default async function handler(req) {
         stream_url:      streamUrl,
         media_urls:      resolved.media_urls,
         redirect_target: resolved.redirect_target,
+        ...(wantDebug ? { diagnostics: resolved.diagnostics } : {}),
         result: {
           status:           resolved.status,
           blocked_by:       resolved.blocked_by,
