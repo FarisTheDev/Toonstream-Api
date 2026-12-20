@@ -399,6 +399,26 @@ export async function scrapeIframeServers(html, pageUrl = '', apiBase = '') {
     }];
   });
 
+  // Layout 1b: the server list exists but its iframes are not inside the
+  // `#options-N` containers (the theme swaps a single shared player via JS).
+  // Without this, every listed server keeps an empty src and resolves to
+  // 'no-media' — a list of nine dead-looking servers in the UI.
+  if (serverData.length) {
+    const claimed = new Set(serverData.map(server => server.originalSrc).filter(Boolean));
+    const spare = iframes.map(entry => entry.src).filter(src => !claimed.has(src));
+    let cursor = 0;
+    serverData = serverData.map(server => (
+      server.originalSrc || !spare[cursor]
+        ? server
+        : { ...server, originalSrc: spare[cursor++] }
+    ));
+  }
+
+  // A server list with no player anywhere means the page only offers download
+  // links: report nothing here so the caller falls back to the real links
+  // (status 'direct', playback 'download') instead of a wall of no-media rows.
+  if (serverData.length && !serverData.some(server => server.originalSrc)) return [];
+
   // Layout 2: tabbed switchers (`tab="ln0"`) with the iframes emitted in the
   // same order — pair them positionally.
   // Layout 3: no server list at all; expose every player iframe so playback is

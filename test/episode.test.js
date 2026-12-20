@@ -265,3 +265,54 @@ test('runtime-only player pages are marked for iframe playback, parked hosts are
     globalThis.fetch = originalFetch;
   }
 });
+
+// Some themes list servers as `#options-N` anchors but swap a single shared
+// player instead of nesting one iframe per container. Those servers used to be
+// returned with an empty src and resolve to 'no-media' — a wall of dead
+// servers in the UI. Leftover player iframes are now paired positionally.
+test('server list without per-container iframes pairs the shared players in order', async () => {
+  const html = `<html><body>
+    <ul class="aa-tbs aa-tbs-video">
+      <li><a href="#options-1">Ruby</a></li>
+      <li><a href="#options-2">SD</a></li>
+      <li><a href="#options-3">HD</a></li>
+    </ul>
+    <div class="player"><iframe data-src="https://embed-a.example/v/1"></iframe></div>
+    <div class="player"><iframe data-src="https://embed-b.example/v/2"></iframe></div>
+    <div class="player"><iframe data-src="https://embed-c.example/v/3"></iframe></div>
+  </body></html>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname.includes('/v/')) {
+      return new Response('<html><body><script>var src="https://cdn.example/'+url.hostname+'/master.m3u8";</script></body></html>', { status: 200 });
+    }
+    return new Response('nope', { status: 404 });
+  };
+  try {
+    const servers = await scrapeIframeServers(html, 'https://tooniboy.xyz/episode/x-1x1/', 'https://api.example');
+    assert.deepEqual(servers.map(server => server.name), ['Ruby', 'SD', 'HD']);
+    assert.deepEqual(servers.map(server => server.originalSrc), [
+      'https://embed-a.example/v/1',
+      'https://embed-b.example/v/2',
+      'https://embed-c.example/v/3',
+    ]);
+    // Every server now resolves instead of reporting no-media.
+    assert.deepEqual(servers.map(server => server.status), ['resolved', 'resolved', 'resolved']);
+    assert.deepEqual(servers.map(server => server.playback), ['stream', 'stream', 'stream']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('server list with no player at all falls back to the download links', async () => {
+  const html = `<html><body>
+    <ul class="aa-tbs aa-tbs-video">
+      <li><a href="#options-1">Server 1 Ruby</a></li>
+      <li><a href="#options-2">Server 2 FileSunny</a></li>
+    </ul>
+  </body></html>`;
+  const servers = await scrapeIframeServers(html, 'https://tooniboy.xyz/episode/x-1x1/', 'https://api.example');
+  // Nothing playable here; scrapeServers() then uses scrapeDownloadServers().
+  assert.deepEqual(servers, []);
+});
