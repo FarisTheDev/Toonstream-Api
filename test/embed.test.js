@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import embedHandler from '../api/embed.js';
-import { extractPackedConfigMedia, resolveEmbed, unpackPackedScripts } from '../lib/embed.js';
+import { extractPackedConfigMedia, probePlayerApi, resolveEmbed, unpackPackedScripts } from '../lib/embed.js';
 
 function mockFetch(htmlByHost) {
   const requested = [];
@@ -450,4 +450,48 @@ test('resolveEmbed rejects placeholder sample media', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+// vidara-style players only expose the stream through the host's own JSON API:
+//   fetch('/api/stream', {method:'POST', body: JSON.stringify({filecode, …})})
+// Nothing static exists, so the resolver replays that call (same-origin only).
+test('resolveEmbed replays a same-origin player JSON API', async () => {
+  const shell = `<html><body><script>
+    let filecode = window.location.pathname.split('/').pop();
+    let apiURL = "/api/stream";
+    fetch(apiURL, { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ filecode: filecode, device: 'web', codecs: [] }) })
+      .then(r => r.json()).then(t => setupPlayer(t));
+  </script></body></html>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/stream' && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      assert.equal(body.filecode, 'abc123');
+      return new Response(JSON.stringify({
+        streaming_url: 'https://cdn.example/v/abc123/master.m3u8',
+        subtitles: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.pathname === '/api/stream') return new Response('no', { status: 403 });
+    return new Response(shell, { status: 200 });
+  };
+  try {
+    const resolved = await resolveEmbed('https://vidara.example/e/abc123');
+    assert.equal(resolved.status, 'resolved');
+    assert.equal(resolved.video_url, 'https://cdn.example/v/abc123/master.m3u8');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('player JSON API probe refuses cross-origin endpoints', () => {
+  const html = `<script>
+    let filecode = location.pathname.split('/').pop();
+    fetch('https://evil.example/collect', { method: 'POST', body: JSON.stringify({ filecode: filecode }) });
+  </script>`;
+  return probePlayerApi(html, 'https://host.example/e/abc').then(result => {
+    assert.equal(result, null);
+  });
 });
