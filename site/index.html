@@ -228,7 +228,13 @@
    API: toonstreamapi-six.vercel.app   Router: hash-based (no rewrites needed)
    ========================================================================= */
 
-const API = 'https://toonstreamapi-six.vercel.app';
+// Same-origin proxy (functions/proxy/[[path]].js) when deployed on Cloudflare
+// Pages: it adds a shared edge cache + stale-on-error and keeps the browser on
+// one origin. Opening the file directly (file://) or hosting without Functions
+// falls back to the upstream API, which sends CORS `*`.
+const UPSTREAM_API = 'https://toonstreamapi-six.vercel.app';
+const PROXY_BASE = `${location.origin}/proxy`;
+const API = location.protocol === 'file:' ? UPSTREAM_API : PROXY_BASE;
 const CACHE_TTL = 5 * 60 * 1000;
 const app = document.getElementById('app');
 const cache = new Map();
@@ -258,27 +264,44 @@ function poster(title, image, { badge = '', ep = '' } = {}) {
 }
 
 /* ----------------------------------- api --------------------------------- */
-async function api(path, params = {}, { ttl = CACHE_TTL } = {}) {
-  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
-  const url = `${API}${path}${qs.toString() ? `?${qs}` : ''}`;
-  const hit = cache.get(url);
-  if (hit && Date.now() - hit.at < ttl) return hit.data;
-
+async function fetchJson(url, timeout = 30000) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
+  const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
     const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json || json.success === false) {
-      throw new Error(json?.error || `Request failed (${res.status})`);
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.success === false) {
+      const err = new Error(body?.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
     }
     // Some handlers (category, article) answer flat — `data` wins when present.
-    const data = json.data ?? json;
-    cache.set(url, { at: Date.now(), data });
-    return data;
+    return body.data ?? body;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function api(path, params = {}, { ttl = CACHE_TTL } = {}) {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+  const suffix = `${path}${qs.toString() ? `?${qs}` : ''}`;
+  const key = suffix;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.data;
+
+  let data;
+  try {
+    data = await fetchJson(`${API}${suffix}`);
+  } catch (err) {
+    // The proxy is optional (e.g. static-only hosting or a Functions outage):
+    // fall back to the upstream API once before surfacing the error.
+    const proxyBroken = API !== UPSTREAM_API && (err.status === 403 || err.status === 404 || err.status === 502 || err.status === 500 || err.name === 'AbortError' || !err.status);
+    if (!proxyBroken) throw err;
+    data = await fetchJson(`${UPSTREAM_API}${suffix}`);
+  }
+
+  cache.set(key, { at: Date.now(), data });
+  return data;
 }
 
 /* ----------------------------- shared fragments -------------------------- */
