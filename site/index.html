@@ -165,8 +165,18 @@
   .srv[data-kind="iframe"] .dot{background:#a855f7}
   .srv.dead{opacity:.45}
   .srv.dead:hover{opacity:.7}
+  .srv.blocked .dot{background:#ef4444;box-shadow:0 0 8px rgba(239,68,68,.7)}
+  .srv.blocked.active{border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.14)}
+  .srv.reachable .dot{background:#34d399}
+  .banner{position:sticky;top:0;z-index:60;display:flex;gap:10px;align-items:center;
+    padding:9px 16px;font-size:12.5px;color:#f5e9c8;background:#3a2a10;
+    border-bottom:1px solid rgba(245,195,59,.35)}
+  .banner b{color:#f5c33b}
+  .banner button{margin-left:auto;background:none;border:0;color:#f5c33b;font:inherit;font-weight:700;cursor:pointer}
   .callout{border:1px solid rgba(168,85,247,.35);background:rgba(168,85,247,.09);
     border-radius:12px;padding:12px 14px;font-size:13px;color:#dcd6ee;margin-top:12px}
+  .callout.warn{border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.09)}
+  .callout a{color:var(--accent-2);font-weight:700}
   /* ---------- skeletons / states ---------- */
   .sk{background:linear-gradient(90deg,#1a1230 25%,#231838 37%,#1a1230 63%);background-size:400% 100%;
     animation:sh 1.4s ease infinite;border-radius:var(--radius)}
@@ -254,6 +264,21 @@ const app = document.getElementById('app');
 const cache = new Map();
 
 /* ---------------------------------- utils -------------------------------- */
+
+/* localStorage throws outright on opaque origins (file://), in some private
+ * windows and inside sandboxed frames. Nothing here is load-bearing — a watch
+ * page must never die because a browser refused to store a resume position. */
+const store = {
+  get(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, value); return true; } catch { return false; }
+  },
+  json(key, fallback) {
+    try { return JSON.parse(this.get(key) || 'null') ?? fallback; } catch { return fallback; }
+  },
+};
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? '')) ? String(u) : '');
 const slugOf = (url) => String(url ?? '').trim().replace(/\/+$/, '').split('/').pop() || '';
@@ -659,7 +684,7 @@ const SERVER_SCORE_KEY = 'tw:serverScore';
 
 function serverScore(host) {
   try {
-    const all = JSON.parse(localStorage.getItem(SERVER_SCORE_KEY) || '{}');
+    const all = store.json(SERVER_SCORE_KEY, {});
     return all[host] || { ok: 0, bad: 0 };
   } catch { return { ok: 0, bad: 0 }; }
 }
@@ -667,7 +692,7 @@ function serverScore(host) {
 function noteServer(host, good) {
   if (!host) return;
   try {
-    const all = JSON.parse(localStorage.getItem(SERVER_SCORE_KEY) || '{}');
+    const all = store.json(SERVER_SCORE_KEY, {});
     const score = all[host] || { ok: 0, bad: 0 };
     if (good) score.ok += 1; else score.bad += 1;
     all[host] = score;
@@ -676,7 +701,7 @@ function noteServer(host, good) {
       hosts.sort((a, b) => (all[a].ok + all[a].bad) - (all[b].ok + all[b].bad));
       hosts.slice(0, hosts.length - 80).forEach((h) => delete all[h]);
     }
-    localStorage.setItem(SERVER_SCORE_KEY, JSON.stringify(all));
+    store.set(SERVER_SCORE_KEY, JSON.stringify(all));
   } catch { /* private mode / quota — ranking is a nicety */ }
 }
 
@@ -687,10 +712,47 @@ function rankServers(list) {
   return (list || []).filter(Boolean)
     .map((s, i) => {
       const score = serverScore(hostOf(s));
-      return { s, i, k: rank[serverKind(s)], shaky: score.bad > score.ok ? 1 : 0 };
+      return {
+        s, i,
+        k: rank[serverKind(s)],
+        flagged: s.status === 'unreachable' ? 1 : 0,   // the API could not reach it either
+        shaky: score.bad > score.ok ? 1 : 0,
+      };
     })
-    .sort((a, b) => (a.k - b.k) || (a.shaky - b.shaky) || (a.i - b.i))
+    .sort((a, b) => (a.k - b.k) || (a.flagged - b.flagged) || (a.shaky - b.shaky) || (a.i - b.i))
     .map((x) => x.s);
+}
+
+/* Embed hosts are reachable or not depending on the *visitor's* network: ISPs
+ * and DNS filters reset connections to a good share of them. A cross-origin
+ * `load` event cannot tell us that (Chrome fires it for its own error page), so
+ * ask the network directly: a no-cors fetch only has to *connect*. Any HTTP
+ * answer — 200, 403, even a challenge page — means the host is reachable;
+ * a reset, DNS failure or timeout rejects. */
+const probeCache = new Map();
+
+function probeReachable(url, timeout = 7000) {
+  if (!url || !/^https?:/i.test(url)) return Promise.resolve(false);
+  const cached = probeCache.get(url);
+  if (cached) return cached;
+
+  const run = (async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+    try {
+      await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', redirect: 'follow', signal: ctrl.signal });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      // Headers are all we needed; stop pulling a whole player page twice.
+      ctrl.abort();
+    }
+  })();
+
+  probeCache.set(url, run);
+  return run;
 }
 
 function serverLabel(s, fallback = 1) {
@@ -762,15 +824,54 @@ function wireServerBar(onPick) {
  * `load`, advances to the next server on its own instead of leaving a black
  * rectangle on screen. Manual picks reset the "everything is broken" budget.
  */
-function createPlayer({ servers, box, startIndex = 0, onStream }) {
+function createPlayer({ servers, box, startIndex = 0, onStream, onExhausted }) {
   let index = Math.max(0, startIndex);
   let watchdog = null;
   let attempts = 0;
+  let manualPick = false;
   const playable = servers.filter(canEmbed);
 
   const setStatus = (text) => {
     const el = document.getElementById('playerStatus');
     if (el) el.textContent = text;
+  };
+
+  const markBar = (server, state) => {
+    const i = servers.indexOf(server);
+    const btn = document.querySelector(`#serverBar .srv[data-i="${i}"]`);
+    if (!btn) return;
+    btn.classList.toggle('blocked', state === 'blocked');
+    btn.classList.toggle('reachable', state === 'reachable');
+  };
+
+  /**
+   * `load` fires even when the navigation died (Chrome renders its own error
+   * page), so a dead host has to be detected on the network instead. When the
+   * mounted host cannot be reached at all, find one that can.
+   */
+  const checkReachable = async (server) => {
+    const ok = await probeReachable(server?.src);
+    if (servers[index] !== server) return;   // user moved on meanwhile
+    markBar(server, ok ? 'reachable' : 'blocked');
+    if (ok) return;
+
+    noteServer(hostOf(server), false);
+    setStatus(`${hostOf(server) || 'This host'} is unreachable from your connection`);
+    if (manualPick) return;                  // they asked for this one on purpose
+
+    const others = servers.filter((cand) => cand !== server && canEmbed(cand));
+    const trusted = others.filter((cand) => cand.status !== 'unreachable');
+    const pool = trusted.length ? trusted : others;   // the API's own "unreachable" verdict still counts
+    const results = await Promise.all(pool.map((cand) => probeReachable(cand.src).then((good) => ({ cand, good }))));
+    for (const { cand, good } of results) markBar(cand, good ? 'reachable' : 'blocked');
+    const winner = results.find((r) => r.good);
+    if (winner && servers[index] === server && !manualPick) {
+      show(servers.indexOf(winner.cand), `${hostOf(server)} is blocked here → ${serverLabel(winner.cand)}`);
+      setStatus(`${hostOf(server)} is blocked on your connection — now on ${serverLabel(winner.cand)}`);
+    } else if (!winner) {
+      setStatus('No player host answers from your connection');
+      onExhausted?.();
+    }
   };
 
   const show = (i, announce) => {
@@ -798,6 +899,7 @@ function createPlayer({ servers, box, startIndex = 0, onStream }) {
       }, { once: true });
       onStream?.(server, video);
     } else if (kind === 'iframe') {
+      checkReachable(server);
       const frame = document.getElementById('frameEl');
       let loaded = false;
       frame?.addEventListener('load', () => { loaded = true; });
@@ -835,6 +937,7 @@ function createPlayer({ servers, box, startIndex = 0, onStream }) {
 
   const select = (i) => {
     attempts = 0;
+    manualPick = true;
     show(i);
   };
 
@@ -895,7 +998,7 @@ async function viewWatch(slug) {
   const blank = servers.filter((s) => !canEmbed(s));
   const start = Math.max(0, servers.indexOf(playable[0] ?? null));
 
-  const progress = JSON.parse(localStorage.getItem('tw:progress') || '{}');
+  const progress = store.json('tw:progress', {});
   const resumeAt = Number(progress[slug]?.position || 0);
 
   const prevSlug = slugOf(d.navigation?.previousEpisode);
@@ -921,8 +1024,9 @@ async function viewWatch(slug) {
       ${blank.length ? `<div class="callout">${blank.length} server(s) returned no player link
         (${blank.map((s) => esc(serverLabel(s))).slice(0, 5).join(', ')}${blank.length > 5 ? '…' : ''}).</div>` : ''}
       ${playable.length ? `<div class="callout">Every server below is its own player. If one stays black,
-        it is that host refusing your connection, not the site — press <b>Next server ▶</b> or
-        <b>Open in new tab</b>.</div>` : ''}
+        it is that host refusing your connection, not the site — the site skips a host your network
+        cannot reach on its own, and <b>Next server ▶</b> is always there.
+        ${d.episodeUrl ? `Still nothing? Compare with the <a href="${esc(safeUrl(d.episodeUrl))}" target="_blank" rel="noopener">source page</a>.` : ''}</div>` : ''}
     </div>
 
     ${(d.episodes || []).length ? `<section class="section">
@@ -939,6 +1043,20 @@ async function viewWatch(slug) {
     servers,
     box: document.getElementById('playerBox'),
     startIndex: start,
+    onExhausted: () => {
+      const box = document.getElementById('playerBox');
+      if (box?.dataset.exhausted) return;
+      if (box) box.dataset.exhausted = '1';
+      box.innerHTML = `<div class="state" style="border:0;background:transparent">
+        <h3>No player answers from this connection</h3>
+        <p>${esc([...new Set(playable.map((s) => hostOf(s) || serverLabel(s)))].join(', '))}
+           ${playable.length === 1 ? 'is' : 'are'} unreachable here — usually the network, not the title.
+           ${d.episodeUrl ? `Compare with the <a class="mini ghost" href="${esc(safeUrl(d.episodeUrl))}" target="_blank" rel="noopener">source page</a>.` : ''}</p>
+        <p>Another episode or another series may use hosts your network allows — the server bar
+           shows a red dot for every host that refused you, and the site skips those by itself.
+           A VPN restores most of them.</p>
+      </div>`;
+    },
     onStream: (_server, video) => {
       if (!video) return;
       if (resumeAt > 1) {
@@ -947,10 +1065,10 @@ async function viewWatch(slug) {
         }, { once: true });
       }
       const save = () => {
-        const store = JSON.parse(localStorage.getItem('tw:progress') || '{}');
-        store[slug] = { position: video.currentTime, duration: video.duration || 0, at: Date.now(),
+        const all = store.json('tw:progress', {});
+        all[slug] = { position: video.currentTime, duration: video.duration || 0, at: Date.now(),
           title: d.title, series: seriesSlug, image: d.image };
-        localStorage.setItem('tw:progress', JSON.stringify(store));
+        store.set('tw:progress', JSON.stringify(all));
       };
       let last = -1;
       video.addEventListener('timeupdate', () => {
@@ -1101,6 +1219,18 @@ async function route() {
 }
 
 /* -------------------------------- wiring --------------------------------- */
+
+/* A local file has no Referer and no same-origin proxy, and a few player hosts
+ * refuse exactly that. Worth saying out loud instead of blaming the player. */
+if (location.protocol === 'file:') {
+  const banner = document.createElement('div');
+  banner.className = 'banner';
+  banner.innerHTML = `<span><b>Local file.</b> Some player hosts refuse a
+    <code>file://</code> page (no Referer, no <code>/proxy</code>). On Cloudflare Pages
+    far fewer embeds are rejected.</span><button type="button">Dismiss</button>`;
+  banner.querySelector('button').addEventListener('click', () => banner.remove());
+  document.body.prepend(banner);
+}
 document.getElementById('year').textContent = new Date().getFullYear();
 
 document.getElementById('menuBtn').addEventListener('click', (ev) => {
