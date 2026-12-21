@@ -34,15 +34,26 @@ globalThis.document = {
 globalThis.window = { addEventListener() {}, scrollTo() {}, Hls: null };
 globalThis.location = { origin: 'https://toonsworld.pages.dev', protocol: 'https:', hash: '', href: '' };
 const __store = new Map();
+// __noStorage reproduces file:// / private-mode engines, where touching
+// localStorage throws outright.
 globalThis.localStorage = {
-  getItem: (k) => (__store.has(k) ? __store.get(k) : null),
-  setItem: (k, v) => __store.set(k, String(v)),
-  removeItem: (k) => __store.delete(k),
+  getItem: (k) => {
+    if (globalThis.__noStorage) throw new Error('localStorage is not available for opaque origins');
+    return __store.has(k) ? __store.get(k) : null;
+  },
+  setItem: (k, v) => {
+    if (globalThis.__noStorage) throw new Error('localStorage is not available for opaque origins');
+    __store.set(k, String(v));
+  },
+  removeItem: (k) => {
+    if (globalThis.__noStorage) throw new Error('localStorage is not available for opaque origins');
+    __store.delete(k);
+  },
 };
 `;
 
 const exported = ['serverKind', 'canEmbed', 'rankServers', 'serverLabel', 'playerMarkup',
-  'serverBarMarkup', 'movieServers', 'noteServer', 'hostOf'];
+  'serverBarMarkup', 'movieServers', 'noteServer', 'hostOf', 'store'];
 const source = `${stubs}${engine}\nexport { ${exported.join(', ')} };\n`;
 const site = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
@@ -161,4 +172,27 @@ test('a host that refused before sinks below the ones that worked', () => {
     { name: 'Moly', playback: 'stream', streamUrl: 'https://api/api/stream?url=x', src: 'https://vidmoly.net/e' },
   ]);
   assert.equal(mixed[0].name, 'Moly');
+});
+
+test('a host the API could not reach is tried after one it could', () => {
+  const ranked = site.rankServers([
+    { name: 'Vidstream', playback: null, status: 'unreachable', src: 'https://vidstreaming.xyz/v/1/' },
+    { name: 'Play', playback: 'iframe', status: 'no-media', src: 'https://ravok.buzz/video/1' },
+  ]);
+  assert.deepEqual(ranked.map((s) => s.name), ['Play', 'Vidstream']);
+});
+
+test('a browser that refuses storage cannot break the player', () => {
+  // site/index.html is opened as file:// by many people; Chrome-like engines
+  // allow storage there but some webviews and jsdom throw on the access.
+  globalThis.__noStorage = true;
+  try {
+    assert.equal(site.store.get('tw:progress'), null);
+    assert.deepEqual(site.store.json('tw:serverScore', {}), {});
+    assert.equal(site.store.set('tw:progress', '{"a":1}'), false);
+    assert.doesNotThrow(() => site.noteServer('rubystm.com', true));
+    assert.doesNotThrow(() => site.rankServers([{ name: 'A', playback: 'iframe', src: 'https://a.example/e/1' }]));
+  } finally {
+    globalThis.__noStorage = false;
+  }
 });
