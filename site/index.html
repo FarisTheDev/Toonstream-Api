@@ -6,6 +6,7 @@
 <title>ToonsWorld — Watch Anime &amp; Cartoons</title>
 <meta name="description" content="ToonsWorld — stream anime and cartoons. Search, browse A–Z, and watch every episode.">
 <meta name="theme-color" content="#0b0817">
+<!-- hls.js is loaded on demand by ensureHls() with two CDN mirrors -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0817'/%3E%3Cpath d='M24 18l22 14-22 14z' fill='%23a855f7'/%3E%3C/svg%3E">
 <style>
   :root{
@@ -138,9 +139,20 @@
   .player-shell{border-radius:18px;overflow:hidden;border:1px solid var(--line);background:#000;
     aspect-ratio:16/9;position:relative;display:grid;place-items:center}
   .player-shell iframe,.player-shell video{width:100%;height:100%;border:0;display:block;background:#000}
-  .player-note{position:absolute;left:0;right:0;bottom:0;padding:10px 14px;background:rgba(11,8,23,.86);
-    border-top:1px solid var(--line);font-size:12.5px;color:var(--muted);display:flex;gap:10px;align-items:center}
+  .player-wrap{margin-bottom:4px}
+  .player-note{padding:10px 14px;background:var(--surface);border:1px solid var(--line);border-top:0;
+    border-radius:0 0 16px 16px;font-size:12.5px;color:var(--muted);display:flex;gap:10px;align-items:center;
+    flex-wrap:wrap}
+  .player-wrap .player-shell{border-radius:16px 16px 0 0}
   .player-note a{color:var(--accent-2);font-weight:700}
+  .player-note .spacer{flex:1}
+  .player-note .mini{flex:0 0 auto}
+  .mini{border:1px solid rgba(168,85,247,.45);background:rgba(168,85,247,.18);color:#fff;
+    border-radius:9px;padding:6px 10px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;
+    white-space:nowrap;text-decoration:none}
+  .mini:hover{background:rgba(168,85,247,.32)}
+  .mini.ghost{background:transparent;border-color:var(--line-strong)}
+  .mini.ghost:hover{background:rgba(255,255,255,.06)}
   .servers{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 4px}
   .srv{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--surface);
     border-radius:11px;padding:8px 12px;font-size:13px;font-weight:650;color:var(--muted)}
@@ -151,6 +163,8 @@
   .srv.active .dot{background:#22d3ee;box-shadow:0 0 8px rgba(34,211,238,.8)}
   .srv[data-kind="stream"] .dot{background:#34d399}
   .srv[data-kind="iframe"] .dot{background:#a855f7}
+  .srv.dead{opacity:.45}
+  .srv.dead:hover{opacity:.7}
   .callout{border:1px solid rgba(168,85,247,.35);background:rgba(168,85,247,.09);
     border-radius:12px;padding:12px 14px;font-size:13px;color:#dcd6ee;margin-top:12px}
   /* ---------- skeletons / states ---------- */
@@ -220,7 +234,7 @@
 </footer>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
+
 
 <script type="module">
 /* =========================================================================
@@ -579,69 +593,294 @@ async function viewSeries(slug) {
   }
 }
 
-/* -------------------------------- watch view ----------------------------- */
-const PLAYBACK_LABEL = { stream: 'stream', iframe: 'embed', download: 'download' };
+/* ------------------------------ player engine ---------------------------- */
 
-function playerFor(server) {
-  if (!server) {
+const PLAYBACK_LABEL = { stream: 'stream', iframe: 'embed', download: 'file' };
+
+// hls.js is the only third-party dependency. If the first CDN is blocked (some
+// ISPs and DNS filters do block jsDelivr) Chrome silently loses HLS, so try the
+// mirrors before falling back to a bare <video src>.
+const HLS_CDNS = [
+  'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',
+  'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js',
+  'https://esm.sh/hls.js@1.5.17/dist/hls.min.js',
+];
+let hlsLoading = null;
+let currentHls = null;
+
+function ensureHls() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (hlsLoading) return hlsLoading;
+  hlsLoading = new Promise((resolve) => {
+    const attempt = (i) => {
+      if (window.Hls) return resolve(window.Hls);
+      if (i >= HLS_CDNS.length) return resolve(null);
+      const tag = document.createElement('script');
+      tag.src = HLS_CDNS[i];
+      tag.async = true;
+      tag.onload = () => resolve(window.Hls || null);
+      tag.onerror = () => attempt(i + 1);
+      document.head.append(tag);
+    };
+    attempt(0);
+  });
+  return hlsLoading;
+}
+
+function destroyHls() {
+  if (currentHls) { try { currentHls.destroy(); } catch { /* already gone */ } }
+  currentHls = null;
+  window.__hls = null;
+}
+
+/** How a server can actually be put in front of a person. */
+function serverKind(s) {
+  if (!s) return 'none';
+  if (s.playback === 'stream' && s.streamUrl) return 'stream';
+  if (s.playback === 'download' && s.src) return 'download';
+  if (s.src) return 'iframe';   // an embed page — the host's own player runs inside
+  return 'none';
+}
+
+function canEmbed(s) {
+  const kind = serverKind(s);
+  return kind === 'stream' || kind === 'iframe';
+}
+
+/** Hostname of the player a server points at (the thing that actually fails). */
+function hostOf(s) {
+  try { return new URL(s?.originalSrc || s?.src || '').hostname; } catch { return ''; }
+}
+
+/* Embed hosts gate on the *visitor's* IP/ASN, so whether a given host plays is a
+ * property of the person watching, not of the site. Remember what actually
+ * worked for them and start with those. */
+const SERVER_SCORE_KEY = 'tw:serverScore';
+
+function serverScore(host) {
+  try {
+    const all = JSON.parse(localStorage.getItem(SERVER_SCORE_KEY) || '{}');
+    return all[host] || { ok: 0, bad: 0 };
+  } catch { return { ok: 0, bad: 0 }; }
+}
+
+function noteServer(host, good) {
+  if (!host) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(SERVER_SCORE_KEY) || '{}');
+    const score = all[host] || { ok: 0, bad: 0 };
+    if (good) score.ok += 1; else score.bad += 1;
+    all[host] = score;
+    const hosts = Object.keys(all);
+    if (hosts.length > 80) {
+      hosts.sort((a, b) => (all[a].ok + all[a].bad) - (all[b].ok + all[b].bad));
+      hosts.slice(0, hosts.length - 80).forEach((h) => delete all[h]);
+    }
+    localStorage.setItem(SERVER_SCORE_KEY, JSON.stringify(all));
+  } catch { /* private mode / quota — ranking is a nicety */ }
+}
+
+/** Streams first (real <video>: resume works), then embeds, then dead entries;
+ *  hosts that failed here before sink below the ones that worked. */
+function rankServers(list) {
+  const rank = { stream: 0, iframe: 1, download: 2, none: 3 };
+  return (list || []).filter(Boolean)
+    .map((s, i) => {
+      const score = serverScore(hostOf(s));
+      return { s, i, k: rank[serverKind(s)], shaky: score.bad > score.ok ? 1 : 0 };
+    })
+    .sort((a, b) => (a.k - b.k) || (a.shaky - b.shaky) || (a.i - b.i))
+    .map((x) => x.s);
+}
+
+function serverLabel(s, fallback = 1) {
+  return s?.name || s?.serverName || `Server ${s?.displayNumber || s?.serverNumber || fallback}`;
+}
+
+/** The bar under the player: what is playing, plus a way out of a bad server. */
+function playerNote(s) {
+  const kind = serverKind(s);
+  const text = kind === 'stream' ? 'Streaming' : kind === 'iframe' ? 'Embedded player' : 'File host';
+  const external = safeUrl(s?.originalSrc || s?.src || '');
+  return `<div class="player-note" id="playerNote">
+    <span id="playerStatus">${text} · ${esc(serverLabel(s))}</span>
+    <span class="spacer"></span>
+    <button class="mini" type="button" data-act="next">Next server ▶</button>
+    ${external ? `<a class="mini ghost" href="${esc(external)}" target="_blank" rel="noopener">Open in new tab</a>` : ''}
+  </div>`;
+}
+
+function playerMarkup(s) {
+  const kind = serverKind(s);
+  if (kind === 'stream') {
+    return `<div class="player-wrap"><div class="player-shell">
+      <video id="videoEl" controls playsinline preload="metadata"></video>
+      </div>${playerNote(s)}</div>`;
+  }
+  if (kind === 'iframe') {
+    // No `sandbox`: every one of these hosts ships a real player (their own
+    // scripts, their own storage) and a sandbox breaks most of them.
+    return `<div class="player-wrap"><div class="player-shell">
+      <iframe id="frameEl" src="${esc(safeUrl(s.src))}"
+        allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write"
+        allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
+      </div>${playerNote(s)}</div>`;
+  }
+  if (kind === 'download') {
     return `<div class="player-shell"><div class="state" style="border:0;background:transparent">
-      <h3>No servers yet</h3><p>This episode has no published player.</p></div></div>`;
-  }
-  if (server.playback === 'stream' && server.streamUrl) {
-    return `<div class="player-shell">
-      <video id="videoEl" controls playsinline preload="metadata" crossorigin="anonymous"></video>
-      <div class="player-note"><span>Playing through ToonsWorld proxy</span>
-        <a href="${esc(safeUrl(server.streamUrl))}" target="_blank" rel="noopener">Open direct</a></div>
-    </div>`;
-  }
-  if (server.playback === 'iframe' && server.src) {
-    return `<div class="player-shell">
-      <iframe id="frameEl" src="${esc(safeUrl(server.src))}"
-        allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen
-        referrerpolicy="no-referrer-when-downgrade" loading="lazy"></iframe>
-      <div class="player-note" id="frameNote"><span>Embedded player</span>
-        <a href="${esc(safeUrl(server.src))}" target="_blank" rel="noopener">Open in new tab</a></div>
-    </div>`;
-  }
-  if (server.playback === 'download' && server.src) {
-    return `<div class="player-shell"><div class="state" style="border:0;background:transparent">
-      <h3>Download only</h3><p>This server is a file host, not a player.</p>
-      <a class="btn" href="${esc(safeUrl(server.src))}" target="_blank" rel="noopener">Download / open</a></div></div>`;
+      <h3>Download only</h3><p>${esc(serverLabel(s))} is a file host, not a player.</p>
+      <a class="btn" href="${esc(safeUrl(s.src))}" target="_blank" rel="noopener">Download / open</a></div></div>`;
   }
   return `<div class="player-shell"><div class="state" style="border:0;background:transparent">
-    <h3>This server is unavailable</h3><p>Pick another server below.</p></div></div>`;
+    <h3>Nothing to play here</h3><p>This server publishes no player. Pick another one below.</p></div></div>`;
 }
 
-function mountStream(server, resumeAt = 0) {
-  const video = document.getElementById('videoEl');
+function serverBarMarkup(servers, selected) {
+  if (!servers.length) return '<div class="servers" id="serverBar"><span class="hint">This title has no published servers.</span></div>';
+  return `<div class="servers" id="serverBar">${servers.map((s, i) => {
+    const kind = serverKind(s);
+    const tag = s.language ? s.language : (PLAYBACK_LABEL[kind] || '');
+    const title = kind === 'none' ? 'This server publishes no player' : (s.status || serverLabel(s));
+    return `<button class="srv ${s === selected ? 'active' : ''} ${kind === 'none' ? 'dead' : ''}"
+      data-i="${i}" data-kind="${kind}" title="${esc(title)}" type="button">
+      <span class="dot"></span>${esc(serverLabel(s, i + 1))}
+      ${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</button>`;
+  }).join('')}</div>`;
+}
+
+function wireServerBar(onPick) {
+  document.getElementById('serverBar')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-i]');
+    if (btn) onPick(Number(btn.dataset.i));
+  });
+}
+
+/**
+ * Mount `servers` into `box` and keep it alive.
+ *
+ * A stream that errors past its recovery attempts, or an embed that never fires
+ * `load`, advances to the next server on its own instead of leaving a black
+ * rectangle on screen. Manual picks reset the "everything is broken" budget.
+ */
+function createPlayer({ servers, box, startIndex = 0, onStream }) {
+  let index = Math.max(0, startIndex);
+  let watchdog = null;
+  let attempts = 0;
+  const playable = servers.filter(canEmbed);
+
+  const setStatus = (text) => {
+    const el = document.getElementById('playerStatus');
+    if (el) el.textContent = text;
+  };
+
+  const show = (i, announce) => {
+    clearTimeout(watchdog);
+    watchdog = null;
+    destroyHls();
+    index = i;
+    const server = servers[i] || null;
+    box.innerHTML = playerMarkup(server);
+    document.querySelectorAll('#serverBar .srv').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.i) === i);
+    });
+    if (announce) toast(announce);
+
+    const kind = serverKind(server);
+    if (kind === 'stream') {
+      const video = document.getElementById('videoEl');
+      attachStream(video, server, () => {
+        noteServer(hostOf(server), false);
+        failover(`${serverLabel(server)} failed`);
+      });
+      // Playing for a few seconds = this host works on this network.
+      video?.addEventListener('playing', () => {
+        setTimeout(() => { if (!video.paused && video.currentTime > 3) noteServer(hostOf(server), true); }, 4000);
+      }, { once: true });
+      onStream?.(server, video);
+    } else if (kind === 'iframe') {
+      const frame = document.getElementById('frameEl');
+      let loaded = false;
+      frame?.addEventListener('load', () => { loaded = true; });
+      // Movie embeds point at our own /api/embed, which resolves the wrapper
+      // hops server-side before redirecting — that legitimately takes 10–20 s,
+      // so only treat it as dead much later. Direct host pages get 12 s.
+      const resolving = /\/api\/embed/.test(server?.src || '');
+      if (resolving) setStatus(`Resolving ${serverLabel(server)}…`);
+      watchdog = setTimeout(() => {
+        if (loaded) return;
+        noteServer(hostOf(server), false);
+        failover(`${serverLabel(server)} did not load`);
+      }, resolving ? 25000 : 12000);
+    }
+  };
+
+  const failover = (why) => {
+    if (attempts >= Math.max(1, playable.length - 1)) {
+      setStatus(`${why}. No other server responded`);
+      toast(`${why} — every server has been tried. Use “Open in new tab”.`);
+      return;
+    }
+    attempts += 1;
+    for (let step = 1; step <= servers.length; step++) {
+      const i = (index + step) % servers.length;
+      if (!canEmbed(servers[i])) continue;
+      show(i, `${why} → ${serverLabel(servers[i], i + 1)}`);
+      return;
+    }
+  };
+
+  box.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-act="next"]')) failover('Skipping ahead');
+  });
+
+  const select = (i) => {
+    attempts = 0;
+    show(i);
+  };
+
+  show(index);
+  return { select, next: () => failover('Skipping ahead'), get index() { return index; } };
+}
+
+function attachStream(video, server, onFail) {
   if (!video || !server?.streamUrl) return;
   const src = server.streamUrl;
-  if (/\.mp4(?:$|[?#])/i.test(src) || !window.Hls || !window.Hls.isSupported()) {
-    video.src = src;
-    if (resumeAt) video.addEventListener('loadedmetadata', () => { video.currentTime = resumeAt; }, { once: true });
-    video.play().catch(() => {});
-    return;
-  }
-  const hls = new window.Hls({ lowLatencyMode: false, maxBufferLength: 30 });
-  hls.loadSource(src);
-  hls.attachMedia(video);
-  hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-    if (resumeAt) video.currentTime = resumeAt;
-    video.play().catch(() => {});
-  });
   let recovered = 0;
-  hls.on(window.Hls.Events.ERROR, (_e, data) => {
-    if (!data.fatal) return;
-    if (recovered++ === 0) return data.type === 'networkError' ? hls.startLoad() : hls.recoverMediaError();
-    toast('Stream failed — try another server');
+
+  const native = () => {
+    // Native playback (mp4, or HLS on Safari where hls.js is not involved) still
+    // has to fail over when the URL 404s or the host refuses the range request.
+    video.addEventListener('error', () => onFail(), { once: true });
+    video.src = src;
+    video.play().catch(() => { /* autoplay policies: user presses play */ });
+  };
+
+  ensureHls().then((Hls) => {
+    if (!Hls || !Hls.isSupported() || /\.mp4(?:$|[?#])/i.test(src)) return native();
+    const hls = new Hls({ lowLatencyMode: false, maxBufferLength: 30, capLevelToPlayerSize: true });
+    currentHls = hls;
+    window.__hls = hls;
+    hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+    hls.on(Hls.Events.ERROR, (_evt, data) => {
+      if (!data.fatal) return;
+      if (recovered++ === 0) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+        else { hls.destroy(); onFail(); }
+        return;
+      }
+      hls.destroy();
+      onFail();
+    });
+    hls.loadSource(src);
+    hls.attachMedia(video);
   });
-  window.__hls?.destroy?.();
-  window.__hls = hls;
 }
 
+/* -------------------------------- watch view ----------------------------- */
+
 async function viewWatch(slug) {
-  window.__hls?.destroy?.();
-  window.__hls = null;
+  destroyHls();
   app.innerHTML = `<div class="wrap">
     <div class="section"><div class="section-head"><h2>Loading episode…</h2></div>
       <div class="player-shell"><div class="sk" style="width:100%;height:100%"></div></div>
@@ -651,15 +890,13 @@ async function viewWatch(slug) {
   </div>`;
 
   const d = await api('/api/episode', { slug });
-  const servers = (d.servers || []).filter((s) => s.playback);
-  const hidden = (d.servers || []).filter((s) => !s.playback);
+  const servers = rankServers(d.servers || []);
+  const playable = servers.filter(canEmbed);
+  const blank = servers.filter((s) => !canEmbed(s));
+  const start = Math.max(0, servers.indexOf(playable[0] ?? null));
+
   const progress = JSON.parse(localStorage.getItem('tw:progress') || '{}');
   const resumeAt = Number(progress[slug]?.position || 0);
-
-  const preferred = servers.find((s) => s.playback === 'stream')
-    || servers.find((s) => s.playback === 'iframe')
-    || servers[0];
-  let selected = preferred;
 
   const prevSlug = slugOf(d.navigation?.previousEpisode);
   const nextSlug = slugOf(d.navigation?.nextEpisode);
@@ -671,25 +908,21 @@ async function viewWatch(slug) {
         <h2>${esc(d.title || slug)}</h2>
         ${seriesSlug ? `<a href="#/series/${esc(seriesSlug)}">${esc(d.seriesTitle || 'Series')} →</a>` : ''}
       </div>
-      <div id="playerBox">${playerFor(selected)}</div>
-      <div class="servers" id="serverBar">
-        ${servers.map((s, i) => `<button class="srv ${s === selected ? 'active' : ''}" data-i="${i}"
-          data-kind="${esc(s.playback)}" title="${esc(s.status)}">
-          <span class="dot"></span>${esc(s.name || `Server ${s.displayNumber}`)}
-          <span class="tag">${esc(PLAYBACK_LABEL[s.playback] || '')}</span></button>`).join('')
-          || '<span class="hint">No playable servers found for this episode.</span>'}
-      </div>
+      <div id="playerBox">${playerMarkup(servers[start] ?? null)}</div>
+      ${serverBarMarkup(servers, servers[start] ?? null)}
       <div class="chips" style="margin-bottom:16px">
         ${prevSlug ? `<a class="chip" href="#/watch/${esc(prevSlug)}">← Previous</a>` : ''}
         ${nextSlug ? `<a class="chip" href="#/watch/${esc(nextSlug)}">Next →</a>` : ''}
         ${d.languages?.length ? `<span class="chip">${esc(d.languages.slice(0, 4).join(' · '))}</span>` : ''}
         ${d.rating ? `<span class="chip">★ ${esc(d.rating)}</span>` : ''}
       </div>
-      ${hidden.length ? `<div class="callout">${hidden.length} server(s) are offline right now
-        (${hidden.map((s) => esc(s.name)).slice(0, 4).join(', ')}${hidden.length > 4 ? '…' : ''}) —
-        the source host no longer serves them.</div>` : ''}
-      ${selected?.playback === 'iframe' ? `<div class="callout">If the player stays black, use
-        “Open in new tab” — some hosts refuse to be embedded.</div>` : ''}
+      ${playable.length ? '' : `<div class="callout">The source lists ${servers.length} server(s) for this episode
+        but none of them publish a playable link right now. Try another episode — the list changes per release.</div>`}
+      ${blank.length ? `<div class="callout">${blank.length} server(s) returned no player link
+        (${blank.map((s) => esc(serverLabel(s))).slice(0, 5).join(', ')}${blank.length > 5 ? '…' : ''}).</div>` : ''}
+      ${playable.length ? `<div class="callout">Every server below is its own player. If one stays black,
+        it is that host refusing your connection, not the site — press <b>Next server ▶</b> or
+        <b>Open in new tab</b>.</div>` : ''}
     </div>
 
     ${(d.episodes || []).length ? `<section class="section">
@@ -702,49 +935,80 @@ async function viewWatch(slug) {
     </section>` : ''}
   </div>`;
 
-  const mount = (server) => {
-    const box = document.getElementById('playerBox');
-    box.innerHTML = playerFor(server);
-    if (server?.playback === 'stream') {
-      mountStream(server, resumeAt);
-      const video = document.getElementById('videoEl');
-      if (video) {
-        const save = () => {
-          const store = JSON.parse(localStorage.getItem('tw:progress') || '{}');
-          store[slug] = { position: video.currentTime, duration: video.duration || 0, at: Date.now(),
-            title: d.title, series: seriesSlug, image: d.image };
-          localStorage.setItem('tw:progress', JSON.stringify(store));
-        };
-        video.addEventListener('timeupdate', () => { if (Math.floor(video.currentTime) % 5 === 0) save(); });
-        video.addEventListener('pause', save);
+  const player = createPlayer({
+    servers,
+    box: document.getElementById('playerBox'),
+    startIndex: start,
+    onStream: (_server, video) => {
+      if (!video) return;
+      if (resumeAt > 1) {
+        video.addEventListener('loadedmetadata', () => {
+          if (video.duration > resumeAt) video.currentTime = resumeAt;
+        }, { once: true });
       }
-    }
-    if (server?.playback === 'iframe') {
-      const note = document.getElementById('frameNote');
-      if (note) setTimeout(() => { note.querySelector('span').textContent = 'Still blank? Some hosts block embedding — open in a new tab.'; }, 8000);
-    }
-  };
-
-  mount(selected);
-
-  document.getElementById('serverBar')?.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('[data-i]');
-    if (!btn) return;
-    document.querySelectorAll('#serverBar .srv').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    selected = servers[Number(btn.dataset.i)];
-    mount(selected);
+      const save = () => {
+        const store = JSON.parse(localStorage.getItem('tw:progress') || '{}');
+        store[slug] = { position: video.currentTime, duration: video.duration || 0, at: Date.now(),
+          title: d.title, series: seriesSlug, image: d.image };
+        localStorage.setItem('tw:progress', JSON.stringify(store));
+      };
+      let last = -1;
+      video.addEventListener('timeupdate', () => {
+        const bucket = Math.floor(video.currentTime / 5);
+        if (bucket !== last) { last = bucket; save(); }
+      });
+      video.addEventListener('pause', save);
+    },
   });
+
+  wireServerBar((i) => player.select(i));
 }
 
 /* ------------------------------ movie detail ----------------------------- */
+
+/**
+ * Movies expose `videoOptions.iframes[].src` (always the API's own
+ * /api/embed?url=… redirect, which follows wrapper hops to the real player) plus
+ * a separate `servers[].servers[]` tree that carries the display names and
+ * language tabs. They are joined here, so the bar shows "Moly · Hindi-Eng"
+ * instead of an anonymous "Server 3".
+ */
+function movieServers(d) {
+  const vo = d.videoOptions || {};
+  const langOf = new Map((vo.languages || []).map((l) => [l.tabId, l.language || '']));
+  const names = new Map();
+  for (const group of vo.servers || []) {
+    for (const s of group.servers || []) {
+      names.set(s.targetId, {
+        name: s.serverName || `Server ${s.serverNumber}`,
+        language: langOf.get(group.languageId) || '',
+      });
+    }
+  }
+  return rankServers((vo.iframes || []).map((f, i) => {
+    const meta = names.get(f.optionId) || {};
+    return {
+      name: meta.name || `Server ${i + 1}`,
+      language: meta.language || '',
+      src: f.src,
+      originalSrc: f.originalSrc || f.src,
+      status: 'iframe',
+      playback: 'iframe',
+    };
+  }));
+}
+
 async function viewMovie(path) {
+  destroyHls();
   app.innerHTML = `<div class="wrap"><div class="detail"><div class="sk sk-card"></div>
     <div><div class="sk" style="height:26px;width:55%"></div><div class="sk sk-line" style="width:85%"></div></div></div></div>`;
   const d = await api('/api/movies', { path });
   const m = d.movieDetails || {};
-  const iframes = d.videoOptions?.iframes || [];
-  const first = iframes[0];
+  const servers = movieServers(d);
+  const playable = servers.filter(canEmbed);
+  const start = Math.max(0, servers.indexOf(playable[0] ?? null));
+  const languages = [...new Set(servers.map((s) => s.language).filter(Boolean))];
+
   app.innerHTML = `<div class="wrap">
     <div class="detail">
       <div>${poster(m.title || path, m.posterImage, { badge: m.rating ? `★ ${m.rating}` : '' })}</div>
@@ -759,26 +1023,25 @@ async function viewMovie(path) {
         <p class="desc">${esc(m.description || 'No description available.')}</p>
       </div>
     </div>
-    ${first ? `<section class="section">
-      <div class="section-head"><h2>Watch</h2></div>
-      <div class="player-shell">
-        <iframe src="${esc(safeUrl(first.src))}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-          allowfullscreen referrerpolicy="no-referrer-when-downgrade" loading="lazy"></iframe>
-      </div>
-      <div class="chips" style="margin-top:12px">
-        ${iframes.map((f, i) => `<button class="chip ${i === 0 ? 'active' : ''}" data-frame="${esc(safeUrl(f.src))}">Server ${i + 1}</button>`).join('')}
-      </div>
-    </section>` : '<section class="section"><div class="callout">No player is published for this movie.</div></section>'}
+    <section class="section">
+      <div class="section-head"><h2>Watch</h2>
+        ${languages.length ? `<span class="hint">${esc(languages.join(' · '))}</span>` : ''}</div>
+      ${playable.length
+        ? `<div id="playerBox">${playerMarkup(servers[start])}</div>${serverBarMarkup(servers, servers[start])}`
+        : `<div class="callout">This movie lists ${servers.length} server(s) but none publish a player link right now.</div>`}
+      ${playable.length ? `<div class="callout">If a server stays black it is that host refusing your connection —
+        press <b>Next server ▶</b> or <b>Open in new tab</b>.</div>` : ''}
+    </section>
     ${(d.relatedMovies || []).length ? `<section class="section">
       <div class="section-head"><h2>Related movies</h2></div>
       <div class="row">${d.relatedMovies.map((r) => mediaCard({ ...r, contentType: 'movies' }, 'movies')).join('')}</div>
     </section>` : ''}
   </div>`;
-  document.querySelectorAll('[data-frame]').forEach((btn) => btn.addEventListener('click', () => {
-    document.querySelectorAll('[data-frame]').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    document.querySelector('.player-shell iframe').src = btn.dataset.frame;
-  }));
+
+  if (playable.length) {
+    const player = createPlayer({ servers, box: document.getElementById('playerBox'), startIndex: start });
+    wireServerBar((i) => player.select(i));
+  }
 }
 
 function viewNotFound() {
