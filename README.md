@@ -920,6 +920,30 @@ emits is absolute. Exit code `0` = no failures.
 **Changing the target site:** edit `BASE_URL` in [`src/config.js`](src/config.js) —
 no other changes needed.
 
+### Serving a frontend from Cloudflare Pages (`site/` + `functions/`)
+
+`site/index.html` is a complete frontend for this API. It calls **`/proxy/*`**
+on its own origin instead of the Vercel host, relayed by
+[`functions/proxy/[[path]].js`](functions/proxy/[[path]].js):
+
+| | direct to Vercel | through `/proxy/*` |
+|---|---|---|
+| upstream scrapes | one per visitor per path | one per 5 min per path (edge cache) |
+| upstream slow/down | visitor sees an error | last good payload (1 h stale window) |
+| CORS / mixed content | relies on the API's `*` header | same origin |
+| debug | — | `x-tw-proxy: HIT \| MISS \| STALE` |
+
+Only `/home` and the seven read-only `/api/*` routes the page uses are
+forwarded — it is not an open proxy. Video bytes are **not** proxied: `streamUrl`
+and iframe players still load from their own hosts in the browser, so a Worker
+never spends CPU on media.
+
+Deploy: Cloudflare Pages → **Connect to Git** (Pages Functions are not available
+with drag-and-drop uploads) → output directory `site`, no build command, no
+framework. `site/_routes.json` keeps the function off static assets. If the
+proxy is ever missing (static-only hosting, or opening the file from `file://`),
+the page falls back to the Vercel API automatically.
+
 **Project layout:**
 
 ```
@@ -928,6 +952,8 @@ lib/scrape.js   fetchPage()/fetchUrl() — native fetch + browser-like headers
 lib/embed.js    embed-chain resolution (nested wrappers → direct media)
 lib/helper.js   HTML parsing, media-item & pagination extraction, json()/guardMethod()
 src/config.js   BASE_URL constant
+site/           single-file frontend (index.html) + _routes.json
+functions/      Cloudflare Pages Function: /proxy/* edge-cached relay
 scripts/        serve.mjs (local server) and smoke.mjs (live deployment check)
 test/           node:test suites with HTML fixtures
 vercel.json     pretty-path rewrites, function limits (1024 MB / 60 s)
