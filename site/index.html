@@ -705,8 +705,41 @@ function noteServer(host, good) {
   } catch { /* private mode / quota — ranking is a nicety */ }
 }
 
+/* Hosts a real browser could not play, recorded by scripts/verify-players.mjs
+ * and shipped next to this file as `dead-hosts.json`. They stay selectable — a
+ * host that fails from one network can play from another — but they start
+ * behind every host known to work, and automatic failover walks past them. */
+const DEAD_HOSTS_FILE = 'dead-hosts.json';
+let deadHosts = new Set();
+
+function setDeadHosts(payload) {
+  const hosts = payload?.hosts || {};
+  deadHosts = new Set(Object.entries(hosts)
+    .filter(([, info]) => !info || info.verdict !== 'network')
+    .map(([host]) => String(host || '').toLowerCase())
+    .filter(Boolean));
+  return deadHosts;
+}
+
+function isDeadHost(host) {
+  return !!host && deadHosts.has(String(host).toLowerCase());
+}
+
+/** Best-effort: file://, static-only hosting and offline all end up here. */
+async function loadDeadHosts() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    const res = await fetch(DEAD_HOSTS_FILE, { cache: 'no-cache', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) setDeadHosts(await res.json());
+  } catch { /* ranking is a nicety, never a reason not to render */ }
+  return deadHosts;
+}
+
 /** Streams first (real <video>: resume works), then embeds, then dead entries;
- *  hosts that failed here before sink below the ones that worked. */
+ *  hosts that failed here before sink below the ones that worked, and hosts a
+ *  browser check proved dead sink below both. */
 function rankServers(list) {
   const rank = { stream: 0, iframe: 1, download: 2, none: 3 };
   return (list || []).filter(Boolean)
@@ -716,10 +749,12 @@ function rankServers(list) {
         s, i,
         k: rank[serverKind(s)],
         flagged: s.status === 'unreachable' ? 1 : 0,   // the API could not reach it either
+        known: isDeadHost(hostOf(s)) ? 1 : 0,          // a browser check never got it to play
         shaky: score.bad > score.ok ? 1 : 0,
       };
     })
-    .sort((a, b) => (a.k - b.k) || (a.flagged - b.flagged) || (a.shaky - b.shaky) || (a.i - b.i))
+    .sort((a, b) => (a.k - b.k) || (a.flagged - b.flagged) || (a.known - b.known)
+      || (a.shaky - b.shaky) || (a.i - b.i))
     .map((x) => x.s);
 }
 
@@ -860,8 +895,9 @@ function createPlayer({ servers, box, startIndex = 0, onStream, onExhausted }) {
     if (manualPick) return;                  // they asked for this one on purpose
 
     const others = servers.filter((cand) => cand !== server && canEmbed(cand));
-    const trusted = others.filter((cand) => cand.status !== 'unreachable');
-    const pool = trusted.length ? trusted : others;   // the API's own "unreachable" verdict still counts
+    const healthy = others.filter((cand) => cand.status !== 'unreachable');
+    const trusted = healthy.filter((cand) => !isDeadHost(hostOf(cand)));
+    const pool = trusted.length ? trusted : (healthy.length ? healthy : others);   // the API's own "unreachable" verdict still counts
     const results = await Promise.all(pool.map((cand) => probeReachable(cand.src).then((good) => ({ cand, good }))));
     for (const { cand, good } of results) markBar(cand, good ? 'reachable' : 'blocked');
     const winner = results.find((r) => r.good);
@@ -923,12 +959,25 @@ function createPlayer({ servers, box, startIndex = 0, onStream, onExhausted }) {
       return;
     }
     attempts += 1;
-    for (let step = 1; step <= servers.length; step++) {
-      const i = (index + step) % servers.length;
-      if (!canEmbed(servers[i])) continue;
-      show(i, `${why} → ${serverLabel(servers[i], i + 1)}`);
+    // Walk past hosts a browser check proved dead; only settle for one when
+    // there is nothing else left (the visitor can still pick it by hand).
+    const seek = (skipKnownDead) => {
+      for (let step = 1; step <= servers.length; step++) {
+        const i = (index + step) % servers.length;
+        if (!canEmbed(servers[i])) continue;
+        if (skipKnownDead && isDeadHost(hostOf(servers[i]))) continue;
+        return i;
+      }
+      return -1;
+    };
+    const nextIndex = seek(true);
+    const i = nextIndex >= 0 ? nextIndex : seek(false);
+    if (i < 0) {
+      setStatus(`${why}. No other server responded`);
+      toast(`${why} — every server has been tried. Use “Open in new tab”.`);
       return;
     }
+    show(i, `${why} → ${serverLabel(servers[i], i + 1)}`);
   };
 
   box.addEventListener('click', (ev) => {
@@ -1257,7 +1306,10 @@ searchInput.addEventListener('keydown', (ev) => {
 });
 
 window.addEventListener('hashchange', () => { route(); window.scrollTo({ top: 0, behavior: 'instant' }); });
-route();
+
+// The dead-host list changes what the first watch page shows, so it is read
+// before the first route — and a missing/blocked file just renders anyway.
+loadDeadHosts().finally(() => route());
 </script>
 </body>
 </html>

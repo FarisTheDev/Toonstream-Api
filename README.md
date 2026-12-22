@@ -920,6 +920,40 @@ emits is absolute. Exit code `0` = no failures.
 **Changing the target site:** edit `BASE_URL` in [`src/config.js`](src/config.js) —
 no other changes needed.
 
+### Verifying that players actually *play*
+
+The smoke check proves the API resolves servers. It cannot prove a person sees
+video: an embed that answers `200` can still be an empty shell, and a host that
+plays on your ISP can be dead on someone else's. `scripts/verify-players.mjs`
+closes that gap by asking a real browser.
+
+```bash
+npm i -D puppeteer                  # once; downloads a matching Chrome
+npm run verify:players              # the 6 newest episodes, every server
+npm run verify:players -- --limit 20 --write-dead
+npm run verify:players -- --slug one-piece-1x1 --slug naruto-1x1
+```
+
+Per server it reports one verdict — `playing`, `direct media`, `media in page`,
+`loaded, no media`, `empty page`, `unreachable`, `HTTP nnn` — with a screenshot
+in `verify-out/` and a machine-readable `verify-out/report.json`. A cross-origin
+embed only counts as `playing` when it actually requests an HLS playlist,
+segment or media file, which is the one signal a black rectangle cannot fake.
+Exit code `0` means every sampled episode had at least one working server.
+
+**No browser available?** `--backend node` follows each embed's redirect chain
+without Chrome. It is decisive for a host that answers `500` or an empty page,
+and merely suggestive for players that build their source in JavaScript.
+
+**Closing the loop.** `--write-dead` writes the hosts that failed on their own
+evidence into [`site/dead-hosts.json`](site/dead-hosts.json); the frontend reads
+that file on load, ranks those hosts behind every host known to work, and makes
+automatic failover walk past them. Nothing is hidden — a demoted server stays
+selectable, because a host that refuses one network may serve another. Only the
+host's own answers are recorded: `404`/`410` and `5xx` (except `503`) and empty
+pages. Connection resets and anti-bot walls are deliberately left out, since
+those describe the machine that ran the check.
+
 ### Serving a frontend from Cloudflare Pages (`site/` + `functions/`)
 
 `site/index.html` is a complete frontend for this API. It calls **`/proxy/*`**

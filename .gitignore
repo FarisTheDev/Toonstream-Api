@@ -16,3 +16,6 @@ dist/
 # logs / OS noise
 *.log
 .DS_Store
+
+# player verification runs (scripts/verify-players.mjs)
+verify-out/

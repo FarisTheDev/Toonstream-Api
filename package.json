@@ -10,6 +10,7 @@
     "test":   "node --test",
     "serve":  "node scripts/serve.mjs",
     "smoke":  "node scripts/smoke.mjs",
+    "verify:players": "node scripts/verify-players.mjs",
     "deploy:prod": "vercel --prod"
   },
   "engines": {

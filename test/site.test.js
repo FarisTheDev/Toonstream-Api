@@ -53,7 +53,8 @@ globalThis.localStorage = {
 `;
 
 const exported = ['serverKind', 'canEmbed', 'rankServers', 'serverLabel', 'playerMarkup',
-  'serverBarMarkup', 'movieServers', 'noteServer', 'hostOf', 'store'];
+  'serverBarMarkup', 'movieServers', 'noteServer', 'hostOf', 'store',
+  'setDeadHosts', 'isDeadHost', 'loadDeadHosts'];
 const source = `${stubs}${engine}\nexport { ${exported.join(', ')} };\n`;
 const site = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
@@ -180,6 +181,66 @@ test('a host the API could not reach is tried after one it could', () => {
     { name: 'Play', playback: 'iframe', status: 'no-media', src: 'https://ravok.buzz/video/1' },
   ]);
   assert.deepEqual(ranked.map((s) => s.name), ['Play', 'Vidstream']);
+});
+
+test('a host the browser check proved dead is tried last, and still pickable', () => {
+  const list = [
+    { name: 'Play', playback: 'iframe', src: 'https://ravok.buzz/video/1' },
+    { name: 'Ruby', playback: 'iframe', src: 'https://rubystm.com/e/aaa.html' },
+  ];
+  assert.deepEqual(site.rankServers(list).map((s) => s.name), ['Play', 'Ruby']);
+
+  site.setDeadHosts({ hosts: { 'ravok.buzz': { verdict: 'dead', reason: 'HTTP 500' } } });
+  assert.equal(site.isDeadHost('ravok.buzz'), true);
+  assert.equal(site.isDeadHost('RAVOK.BUZZ'), true, 'matching is case-insensitive');
+  assert.equal(site.isDeadHost('rubystm.com'), false);
+
+  const ranked = site.rankServers(list);
+  assert.deepEqual(ranked.map((s) => s.name), ['Ruby', 'Play'], 'a verified-dead host sinks');
+  assert.equal(ranked.length, 2, 'it is demoted, never hidden — another network may play it');
+  assert.match(site.playerMarkup(ranked[1]), /id="frameEl"/);
+
+  site.setDeadHosts({ hosts: {} });
+});
+
+test('a dead host loses to a host that merely failed here once', () => {
+  // Two different kinds of doubt: "this visitor saw it fail" is local,
+  // "a browser never got it to play" was measured. Measured wins.
+  site.noteServer('filesforever.link', false);
+  site.setDeadHosts({ hosts: { 'rubystm.com': { verdict: 'dead' } } });
+  const ranked = site.rankServers([
+    { name: 'Ruby', playback: 'iframe', src: 'https://rubystm.com/e/aaa.html' },
+    { name: 'HD', playback: 'iframe', src: 'https://filesforever.link/embed/bbb' },
+  ]);
+  assert.deepEqual(ranked.map((s) => s.name), ['HD', 'Ruby']);
+  site.setDeadHosts({ hosts: {} });
+});
+
+test('connection failures are your network, not the host, so they never demote', () => {
+  site.setDeadHosts({ hosts: {
+    'vidstreaming.xyz': { verdict: 'network', reason: 'connect timeout' },
+    'vidara.to': { verdict: 'dead', reason: 'HTTP 500' },
+  } });
+  assert.equal(site.isDeadHost('vidstreaming.xyz'), false, 'a reset here is not evidence about the host');
+  assert.equal(site.isDeadHost('vidara.to'), true);
+  site.setDeadHosts({ hosts: {} });
+});
+
+test('the site works when dead-hosts.json is missing or broken', async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => { throw new Error('ENOENT: file:// has no dead-hosts.json'); };
+    assert.equal((await site.loadDeadHosts()).size, 0, 'a missing list degrades to "no penalties", never to an error');
+
+    globalThis.fetch = async () => ({ ok: false, json: async () => ({}) });
+    assert.equal((await site.loadDeadHosts()).size, 0);
+
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ hosts: { 'voe.sx': { verdict: 'dead' } } }) });
+    assert.equal((await site.loadDeadHosts()).has('voe.sx'), true);
+  } finally {
+    globalThis.fetch = realFetch;
+    site.setDeadHosts({ hosts: {} });
+  }
 });
 
 test('a browser that refuses storage cannot break the player', () => {
