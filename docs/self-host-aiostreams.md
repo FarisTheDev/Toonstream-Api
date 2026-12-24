@@ -30,14 +30,21 @@ curl -O https://raw.githubusercontent.com/Viren070/AIOStreams/main/compose.yaml
 curl -o .env  https://raw.githubusercontent.com/Viren070/AIOStreams/main/.env.sample
 ```
 
-Only **two** variables are required — everything else is a dashboard setting
-after first start:
+Two lines have to be filled in — `BASE_URL` and `SECRET_KEY`. A third,
+`DATABASE_URI`, ships already set to `sqlite://./data/db.sqlite`, which is what
+you want (the `./data` volume in the compose file is where it lives). Everything
+else in `.env.sample` is commented out and is better set from the dashboard:
 
 ```bash
 # in .env
 BASE_URL=https://aiostreams.example.com
-SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_hex(32))")
+SECRET_KEY=<64 hex chars — openssl rand -hex 32>
+DATABASE_URI=sqlite://./data/db.sqlite
 ```
+
+Keep `SECRET_KEY` somewhere safe. It encrypts every configuration URL the
+instance has ever issued, and it **cannot be changed** after first run — a new
+key makes every existing config undecryptable.
 
 If you are starting with a bare IP, use `BASE_URL=http://YOUR_IP:3000` for now —
 you can change it after adding a domain, and `SECRET_KEY` must **not** change
