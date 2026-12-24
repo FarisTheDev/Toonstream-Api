@@ -42,6 +42,9 @@ upstream page with browser-like headers, parses the HTML, and returns JSON.
     - [`GET /api/embed`](#get--apiembed) — embed → playable URL resolver
     - [`GET /api/stream`](#get--apistream) — CORS media/HLS proxy
     - [Browser playback quickstart](#browser-playback-quickstart)
+  - [Anime (AniList + AIOStreams)](#anime-anilist--aiostreams)
+    - [`GET /api/anime`](#get--apianime) — TMDB-shaped seasons from AniList
+    - [`GET /api/anime?anilist=&episode=`](#get--apianime-streams) — playable servers
   - [Page chrome & utilities](#page-chrome--utilities)
     - [`GET /api/scrape`](#get--apiscrape) — menu/footer/schedule…
     - [`GET /api/extra`](#get--apiextra) — extended chrome (logo/copyright…)
@@ -1060,6 +1063,138 @@ The response body is the upstream page verbatim (with its `Content-Type`), plus
 (`no-store` on errors).
 
 ---
+
+## Anime (AniList + AIOStreams)
+
+Tooniboy's anime pages are flat — one series page, one long episode list. This
+pair of routes gives the frontend the shape TMDB (and Tooniboy's own movie
+pages) use: **a series with numbered seasons**, where each season is an AniList
+entry.
+
+> **Why one AniList entry is one season:** AIOStreams parses `anilist:<id>` ids
+> with an optional *episode* only (`^anilist[:-]?(\d+)(?::(\d+))?$`) — there is
+> no season slot. Naruto, Shippuden and Boruto are three AniList ids, so three
+> seasons; the season list is a graph walk over `PREQUEL`/`SEQUEL` relations.
+
+Metadata comes from AniList (public GraphQL, no key). Playback comes from an
+[AIOStreams](https://aiostreams.org) instance — a Stremio addon aggregator —
+configured with environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `AIOSTREAMS_CONFIG` | the configuration id from your AIOStreams instance (**required** for playback) |
+| `AIOSTREAMS_INSTANCE` | instance base URL; defaults to a public one |
+
+Without `AIOSTREAMS_CONFIG` the metadata routes still work and the playback
+route answers `400` with a `hint` — never a half-broken player.
+
+### `GET /api/anime`
+
+Handler: [`api/anime.js`](api/anime.js). Requires one of `anilist`, `slug` or
+`title`.
+
+```bash
+curl "https://<your-host>/api/anime?anilist=1735"
+curl "https://<your-host>/api/anime?slug=naruto"          # resolved via /api/series + title match
+curl "https://<your-host>/api/anime?title=Naruto&year=2002"
+curl "https://<your-host>/api/anime?anilist=20&episodes=1"  # just the episode ids
+```
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "id": "anilist:1735",
+    "anilistId": 1735,
+    "pageType": "anime",
+    "title": "Naruto: Shippuden",
+    "titles": { "romaji": "…", "english": "…", "native": "…" },
+    "description": "…", "image": "…", "banner": null,
+    "rating": "8.4", "year": 2007, "format": "TV", "status": "FINISHED",
+    "genres": ["Action"], "studios": ["Pierrot"],
+    "currentSeason": 2,
+    "seasons": [
+      {
+        "number": 1, "anilistId": 20, "title": "Naruto", "format": "TV",
+        "year": 2002, "episodes": 220, "announcedEpisodes": 220,
+        "airing": false, "image": "…", "isCurrent": false,
+        "streamBase": "anilist:20",
+        "episodeList": [
+          { "number": 1, "title": "Episode 1", "anilistId": 20, "streamId": "anilist:20:1" }
+        ]
+      }
+    ],
+    "seasonCount": 3,
+    "specials": [ { "anilistId": 16870, "title": "The Last: Naruto the Movie", "format": "MOVIE", "relationType": "SIDE_STORY", "episodes": 1 } ],
+    "specialCount": 1,
+    "episodes": [ /* episodeList of the visited season */ ],
+    "matched": null   // populated only for ?slug= / ?title=
+  },
+  "stats": { "seasonCount": 3, "specialCount": 1, "totalEpisodes": 1013 }
+}
+```
+
+**Season rules** — the whole point of the route:
+
+- Mainline = entries reachable through `PREQUEL`/`SEQUEL` **whose format is
+  `TV`, `TV_SHORT` or `ONA`**, ordered by start date and numbered `1…N`.
+- Everything else reachable from that chain — `MOVIE`, `OVA`, `SPECIAL`, recap,
+  spin-off — goes to `specials`, never into the season count.
+- Landing on *any* season returns the whole run, with `isCurrent` marking the
+  entry you asked for.
+- An airing season exposes only the episodes that have aired
+  (`nextAiringEpisode.episode - 1`) and keeps `announcedEpisodes` alongside.
+- Relation cycles and missing neighbours are survivable: this runs on
+  third-party data.
+- `?slug=` resolves through `/api/series` for the title/year/episode count, then
+  matches AniList by title (season/part/language suffixes stripped). No
+  confident match → `404` rather than a wrong series.
+
+### `GET /api/anime?anilist=&episode=`
+
+Playable servers for one episode, via AIOStreams. The id sent upstream is
+`anilist:<id>:<episode>` (`/stream/movie/anilist:<id>.json` for movies).
+
+```bash
+curl "https://<your-host>/api/anime?anilist=20&episode=1"
+```
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "anilistId": 20, "episode": 1, "type": "series", "streamId": "anilist:20:1",
+    "needsDebrid": false,
+    "servers": [
+      {
+        "serverNumber": 1, "displayNumber": 1, "name": "[TB+] 1080p Hindi",
+        "playback": "stream",            // stream | iframe | null
+        "status": "resolved",            // resolved | no-media | torrent
+        "src": "https://cdn.example/…/master.m3u8",
+        "streamUrl": "https://<your-host>/api/stream?url=…",
+        "quality": "1080p", "language": "Hindi", "languages": ["Hindi"],
+        "provider": "AIOStreams", "source": "aiostreams"
+      }
+    ]
+  },
+  "stats": { "total": 3, "playable": 2, "hindi": 1, "torrents": 1 }
+}
+```
+
+**How the answer is classified:**
+
+| AIOStreams entry | Emitted as |
+|---|---|
+| `url` ending `.m3u8/.mpd/.mp4/.webm/.mkv` | `playback: "stream"`, `status: "resolved"`, plus a CORS-safe `streamUrl` |
+| `url` (anything else) or `externalUrl` | `playback: "iframe"`, `status: "no-media"` |
+| `infoHash` only | `playback: null`, `status: "torrent"` — a browser cannot play a magnet |
+
+Servers are sorted playable-first, **Hindi ahead of other languages**, then by
+quality. `needsDebrid: true` means every answer was a torrent: a debrid account
+turns those into direct links.
+
+`GET /api/anime?anilist=20&episodes=1` returns the season's episode ids without
+any playback lookup.
 
 ## Errors
 

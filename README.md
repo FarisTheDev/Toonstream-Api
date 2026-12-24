@@ -920,6 +920,39 @@ emits is absolute. Exit code `0` = no failures.
 **Changing the target site:** edit `BASE_URL` in [`src/config.js`](src/config.js) —
 no other changes needed.
 
+### Anime seasons from AniList, playback from AIOStreams
+
+Tooniboy lists anime as one flat episode run. `GET /api/anime` reshapes that
+into the TMDB/Tooniboy-catalogue shape — a series with numbered seasons — using
+AniList as the id spine (one AniList entry == one season, which is exactly the
+id shape AIOStreams parses) and an AIOStreams instance for playback.
+
+```bash
+curl "http://localhost:3000/api/anime?anilist=1735"            # seasons + episodes
+curl "http://localhost:3000/api/anime?slug=naruto"             # Tooniboy slug → AniList
+curl "http://localhost:3000/api/anime?anilist=20&episode=1"    # servers for one episode
+```
+
+Metadata needs nothing but the public AniList GraphQL API. **Playback needs two
+environment variables** (names only — see `.env.example`):
+
+| Variable | Where it comes from |
+|---|---|
+| `AIOSTREAMS_CONFIG` | the configuration id your AIOStreams instance gives you |
+| `AIOSTREAMS_INSTANCE` | optional; defaults to a public instance |
+
+Without them `/api/anime` still returns seasons and episodes; only the playback
+call answers `400` with a hint, and the frontend says so instead of showing a
+black player. Servers are normalised into the same `servers[]` shape the
+Tooniboy episode route already emits — `playback: "stream" | "iframe"`, a
+CORS-safe `streamUrl`, `quality`, and `languages` with **Hindi sorted first**.
+An `infoHash`-only answer is reported as `status: "torrent"` rather than being
+dressed up as a player, and `needsDebrid` flags an all-torrent response.
+
+In the frontend, `#/anime?anilist=<id>` shows the season selector and episode
+grid, `#/anime/watch?anilist=<season>&ep=<n>` plays it, and every Tooniboy
+series page now links to both via **Seasons & episodes (AniList)**.
+
 ### Verifying that players actually *play*
 
 The smoke check proves the API resolves servers. It cannot prove a person sees

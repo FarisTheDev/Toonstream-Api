@@ -15,7 +15,7 @@
 import { createServer } from 'node:http';
 
 const API_FILES = new Set([
-  'cast', 'catalog', 'category', 'embed', 'episode', 'extra', 'home', 'index',
+  'anime', 'cast', 'catalog', 'category', 'embed', 'episode', 'extra', 'home', 'index',
   'letter', 'movies', 'movies_page', 'proxy', 's_movies', 'scrape', 'search',
   'series', 'series_page',
 ]);
