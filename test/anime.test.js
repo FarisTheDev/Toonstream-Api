@@ -245,6 +245,21 @@ test('the stream URL is the id shape AIOStreams actually parses', () => {
 
   const movieUrl = streamUrlFor({ instance: 'https://aio.example', config: 'cfg-1', anilistId: 20, type: 'movie' });
   assert.equal(movieUrl, 'https://aio.example/stremio/cfg-1/stream/movie/anilist:20.json');
+
+  // Some instances hand out a two-segment config, and people paste the whole
+  // manifest URL. Both have to survive, or every lookup 404s.
+  const multi = streamUrlFor({ instance: 'https://aio.example', config: 'abc-123/eyJpIjoieCJ9', anilistId: 20, episode: 3 });
+  assert.equal(multi, 'https://aio.example/stremio/abc-123/eyJpIjoieCJ9/stream/series/anilist:20:3.json',
+    'slashes in a config are path, not something to percent-encode into one segment');
+
+  const pasted = streamUrlFor({
+    instance: 'https://wrong.example',
+    config: 'https://aio.example/stremio/abc-123/manifest.json',
+    anilistId: 20,
+    episode: 3,
+  });
+  assert.equal(pasted, 'https://aio.example/stremio/abc-123/stream/series/anilist:20:3.json',
+    'a pasted manifest URL brings its own host and drops manifest.json');
 });
 
 /* ------------------------- the handler, end to end ------------------------ */
@@ -295,12 +310,72 @@ RAW[34566] = rawMedia(34566, 'Boruto: Naruto Next Generations', {
 });
 RAW[16870] = rawMedia(16870, 'The Last: Naruto the Movie', { format: 'MOVIE', episodes: 1, year: 2014, start: { year: 2014, month: 12, day: 6 } });
 
+/* A miniature GraphQL field projector. The stub used to hand back every field
+ * of a fixture no matter what was asked, which is how a query that overran
+ * AniList's complexity ceiling passed the suite. Now a query only gets the
+ * fields it names — ask for too much and the request is a *cheaper* one than
+ * production, ask for too little and the payload comes back missing values. */
+function parseSelection(selection) {
+  const fields = [];
+  let i = 0;
+  while (i < selection.length) {
+    const char = selection[i];
+    if (/[\s,{}]/.test(char)) { i++; continue; }
+    const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(selection.slice(i));
+    if (!name) { i++; continue; }
+    i += name[0].length;
+    while (selection[i] === ' ') i++;
+    if (selection[i] === '(') {
+      let depth = 0;
+      do { if (selection[i] === '(') depth++; else if (selection[i] === ')') depth--; i++; } while (i < selection.length && depth > 0);
+    }
+    while (/\s/.test(selection[i] || '')) i++;
+    let sub = null;
+    if (selection[i] === '{') {
+      let depth = 0;
+      const start = i + 1;
+      do { if (selection[i] === '{') depth++; else if (selection[i] === '}') depth--; i++; } while (i < selection.length && depth > 0);
+      sub = selection.slice(start, i - 1);
+    }
+    fields.push({ name: name[0], sub });
+  }
+  return fields;
+}
+
+function project(value, selection) {
+  if (value == null) return null;
+  if (Array.isArray(value)) return value.map((entry) => project(entry, selection));
+  const out = {};
+  for (const field of parseSelection(selection)) {
+    out[field.name] = field.sub ? project(value[field.name], field.sub) : value[field.name];
+  }
+  return out;
+}
+
+/** Every `[alias:]Media(...) { … }` block in a query, with its selection. */
+function mediaBlocks(query) {
+  const blocks = [];
+  const re = /Media\s*\(([^)]*)\)\s*\{/g;
+  let match;
+  while ((match = re.exec(query))) {
+    let depth = 0;
+    let i = match.index + match[0].length - 1;
+    const start = i;
+    do { if (query[i] === '{') depth++; else if (query[i] === '}') depth--; i++; } while (i < query.length && depth > 0);
+    const alias = /([A-Za-z_][A-Za-z0-9_]*)\s*:\s*$/.exec(query.slice(0, match.index));
+    const id = /id:\s*(\d+|\$id)/.exec(match[1]);
+    blocks.push({ alias: alias?.[1] || null, idParam: id?.[1] || null, selection: query.slice(start + 1, i - 1) });
+  }
+  return blocks;
+}
+
 const jsonResponse = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 
 /** Replaces global fetch for one test: AniList GraphQL, AIOStreams, and this
  *  API's own /api/series (used by ?slug=). */
 function stubNetwork({ aio = null, series = null } = {}) {
   const calls = [];
+  const queries = [];
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url);
@@ -308,6 +383,7 @@ function stubNetwork({ aio = null, series = null } = {}) {
 
     if (target.includes('graphql.anilist.co')) {
       const { query, variables = {} } = JSON.parse(init.body);
+      queries.push(query);
       if (/Page\(/.test(query)) {
         return jsonResponse({ data: { Page: { media: Object.values(RAW).slice(0, 3).map((m) => ({
           id: m.id, format: m.format, episodes: m.episodes, seasonYear: m.seasonYear,
@@ -315,13 +391,17 @@ function stubNetwork({ aio = null, series = null } = {}) {
           startDate: m.startDate, title: m.title, coverImage: m.coverImage,
         })) } } });
       }
-      const aliased = [...query.matchAll(/m(\d+): Media\(id: (\d+)/g)];
+      const blocks = mediaBlocks(query);
+      const idOf = (block) => (block.idParam === '$id' ? Number(variables.id) : Number(block.idParam));
+      const aliased = blocks.filter((block) => block.alias);
       if (aliased.length) {
         const data = {};
-        for (const [, alias, id] of aliased) data[`m${alias}`] = RAW[id] || null;
+        for (const block of aliased) data[block.alias] = project(RAW[idOf(block)] || null, block.selection);
         return jsonResponse({ data });
       }
-      return jsonResponse({ data: { Media: RAW[Number(variables.id)] || null } });
+      const only = blocks[0];
+      if (!only) return jsonResponse({ data: {} });
+      return jsonResponse({ data: { Media: project(RAW[idOf(only)] || null, only.selection) } });
     }
 
     if (target.includes('/api/series?slug=')) {
@@ -335,7 +415,7 @@ function stubNetwork({ aio = null, series = null } = {}) {
 
     throw new Error(`unstubbed fetch: ${target}`);
   };
-  return { calls, restore: () => { globalThis.fetch = real; } };
+  return { calls, queries, restore: () => { globalThis.fetch = real; } };
 }
 
 test('GET /api/anime?anilist= builds a TMDB-shaped tree', async () => {
@@ -462,6 +542,29 @@ test('the browse grid is AniList trendings or a search, as cards', async () => {
     assert.equal(searched.data.mode, 'search');
     assert.equal(searched.data.query, 'naruto');
     assert.equal(searched.stats.count, searched.data.items.length);
+  } finally {
+    net.restore();
+  }
+});
+
+
+test('AniList queries stay inside the ceilings production enforces', async () => {
+  const net = stubNetwork();
+  try {
+    const { default: handler } = await import('../api/anime.js');
+    const res = await handler(new Request('https://api.example/api/anime?anilist=1735'));
+    assert.equal(res.status, 200);
+
+    assert.ok(net.queries.length > 1, 'the graph is several small queries, not one big one');
+    for (const query of net.queries) {
+      assert.ok(query.length < 2000, `query is ${query.length} chars — AniList rejects large ones`);
+      // `relations` is a 25-node connection and streamingEpisodes is a list:
+      // asking for both in one selection is what blew the 500-complexity budget.
+      const both = /relations\s*\{/.test(query) && /streamingEpisodes/.test(query);
+      assert.equal(both, false, 'a query never mixes the two expensive selections');
+      const aliases = (query.match(/Media\s*\(/g) || []).length;
+      assert.ok(aliases <= 8, `batched at ${aliases} Media blocks, expected <= 8`);
+    }
   } finally {
     net.restore();
   }
