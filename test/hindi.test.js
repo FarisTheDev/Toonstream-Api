@@ -14,8 +14,8 @@ import assert from 'node:assert/strict';
 import {
   absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
-  parseLoosePayload, parseSeasonButtons, parseSeriesMeta, proxyStreamUrl, resolveCdnSource,
-  serverStats, stripTags, verifyPlayback,
+  parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming, proxyStreamUrl,
+  resolveCdnSource, serverStats, stripTags, verifyPlayback,
 } from '../lib/animesalt.js';
 
 /* --------------------------------- helpers -------------------------------- */
@@ -205,7 +205,15 @@ test('an episode resolves to proxied playback plus an honest gated row', async (
     assert.equal(gated.streamUrl, null);
     assert.deepEqual(gated.languages, ['Hindi', 'Tamil']);
 
-    assert.deepEqual(serverStats(result.servers), { total: 3, playable: 1, gated: 1, unreachable: 0 });
+    // Four rows: the proxied manifest, the same CDN's player page (for the
+    // visitor's own IP), the unresolved second CDN, and the gated tracks.
+    assert.deepEqual(result.servers.map((server) => server.name), [
+      'ravok.buzz', 'ravok.buzz · player page', 'as-cdn12.top', 'multi-lang-plyr',
+    ]);
+    const playerPage = result.servers[1];
+    assert.equal(playerPage.playback, 'iframe');
+    assert.equal(playerPage.src, 'https://ravok.buzz/video/9f2c1ab34de5f607');
+    assert.deepEqual(serverStats(result.servers), { total: 4, playable: 1, gated: 1, unreachable: 0 });
   } finally {
     globalThis.fetch = real;
   }
@@ -493,6 +501,29 @@ test('an episode hands the proxy the cookie its getVideo needed', async () => {
   try {
     const result = await episodeAnimeSalt('show-1x1', { proxyBase: 'https://api.example' });
     assert.match(result.servers[0].streamUrl, /cookie=sess%3Dabc123/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+
+test('framing is measured, not assumed', async () => {
+  const real = globalThis.fetch;
+  const respond = (headers) => async () => new Response('<html>', { status: 200, headers });
+  try {
+    globalThis.fetch = respond({ 'x-frame-options': 'SAMEORIGIN' });
+    assert.equal((await probeFraming('https://h/p')).frameable, false);
+
+    globalThis.fetch = respond({ 'content-security-policy': "frame-ancestors 'self'" });
+    assert.equal((await probeFraming('https://h/p')).frameable, false);
+
+    globalThis.fetch = respond({ 'content-security-policy': 'frame-ancestors *' });
+    const open_ = await probeFraming('https://h/p');
+    assert.equal(open_.frameable, true);
+    assert.equal(open_.frameAncestors, '*');
+
+    globalThis.fetch = respond({});
+    assert.equal((await probeFraming('https://h/p')).frameable, true, 'no header means frameable');
   } finally {
     globalThis.fetch = real;
   }

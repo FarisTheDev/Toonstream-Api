@@ -23,7 +23,7 @@ export const config = { runtime: 'edge' };
 import { json, guardMethod } from '../lib/helper.js';
 import {
   episodeAnimeSalt, popularAnimeSalt, searchAnimeSalt, seriesAnimeSalt, serverStats,
-  verifyPlayback,
+  probeFraming, verifyPlayback,
 } from '../lib/animesalt.js';
 
 function noStore(data, status = 200) {
@@ -98,6 +98,7 @@ export default async function handler(request) {
       if (searchParams.get('verify') === '1') {
         await Promise.all(result.servers.map(async (server) => {
           if (server.playback === 'stream') server.verify = await verifyPlayback(server);
+          if (server.playback === 'iframe') server.verify = await probeFraming(server.src);
         }));
       }
       return noStore({
