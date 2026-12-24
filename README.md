@@ -920,6 +920,114 @@ emits is absolute. Exit code `0` = no failures.
 **Changing the target site:** edit `BASE_URL` in [`src/config.js`](src/config.js) —
 no other changes needed.
 
+### Anime seasons from AniList, playback from AIOStreams
+
+Tooniboy lists anime as one flat episode run. `GET /api/anime` reshapes that
+into the TMDB/Tooniboy-catalogue shape — a series with numbered seasons — using
+AniList as the id spine (one AniList entry == one season, which is exactly the
+id shape AIOStreams parses) and an AIOStreams instance for playback.
+
+```bash
+curl "http://localhost:3000/api/anime?anilist=1735"            # seasons + episodes
+curl "http://localhost:3000/api/anime?slug=naruto"             # Tooniboy slug → AniList
+curl "http://localhost:3000/api/anime?anilist=20&episode=1"    # servers for one episode
+```
+
+Metadata needs nothing but the public AniList GraphQL API. **Playback needs two
+environment variables** (names only — see `.env.example`):
+
+| Variable | Where it comes from |
+|---|---|
+| `AIOSTREAMS_CONFIG` | the configuration id your AIOStreams instance gives you |
+| `AIOSTREAMS_INSTANCE` | optional; defaults to a public instance |
+
+Without them `/api/anime` still returns seasons and episodes; only the playback
+call answers `400` with a hint, and the frontend says so instead of showing a
+black player. Servers are normalised into the same `servers[]` shape the
+Tooniboy episode route already emits — `playback: "stream" | "iframe"`, a
+CORS-safe `streamUrl`, `quality`, and `languages` with **Hindi sorted first**.
+An `infoHash`-only answer is reported as `status: "torrent"` rather than being
+dressed up as a player, and `needsDebrid` flags an all-torrent response.
+
+In the frontend, `#/anime` is the way in — AniList trending plus a title search
+(`/api/anime?popular=1`, `?search=`) — and `#/anime?anilist=<id>` shows the
+season selector and episode grid. `#/anime/watch?anilist=<season>&ep=<n>` plays
+it through the same player as everything else. Two entry points exist beyond the
+nav item: every Tooniboy series page links to **Seasons & episodes (AniList)**,
+and every Tooniboy episode page has an **AIOStreams sources** panel that resolves
+that exact `series-SxE` slug to an AniList season + episode and jumps there.
+
+### Hindi dubs, with a player that actually resolves
+
+AniList tells you a Hindi dub exists; it cannot play one. `GET /api/hindi` is a
+second, independent source for the dub catalogue itself — `animesalt.cx`, which
+runs the ToroFilm WordPress theme and lists Hindi/Tamil/Telugu audio per season.
+
+```bash
+curl "http://localhost:3000/api/hindi?popular=1"                       # dub catalogue
+curl "http://localhost:3000/api/hindi?search=naruto"                   # search it
+curl "http://localhost:3000/api/hindi?slug=naruto-shippuden&season=19" # seasons + episodes
+curl "http://localhost:3000/api/hindi?episode=naruto-shippuden-19x400" # resolved servers
+```
+
+This source behaves differently from Tooniboy in two ways that matter:
+
+- **Its manifests are signed against the caller's IP** (`?md5=…&expires=…` on the
+  CDN). A URL fetched by the API only works for the API, so every resolved
+  source is returned as a `/api/stream?url=…` proxy URL and must be used
+  verbatim. It also means the proxy, not the visitor, is what has to be able to
+  reach the CDN — a visitor whose ISP resets the CDN still gets video.
+- **Its Hindi/Tamil/Telugu tracks are shortener-gated** on the source site. They
+  are reported as `status: "gated"` with their languages (demoted, never hidden)
+  instead of being dressed up as playable.
+
+No key is needed. Two optional variables, names only (see `.env.example`):
+
+| Variable | Why |
+|---|---|
+| `ANIMESALT_BASE` | sites in this space rotate domains; the host is configuration |
+| `ANIMESALT_PROXY` | a Cloudflare Worker to use if this deployment's IP gets a bot-fight challenge |
+
+In the frontend, **Hindi** in the nav (`#/hindi`) is the dub catalogue with a
+search box, `#/hindi?slug=<series>&season=<n>` is the season + episode view, and
+`#/hindi/watch?episode=<slug-SxE>` plays it in the same player as everything
+else. `npm run verify:hindi` answers the only question that matters before
+trusting it in production: *can this machine resolve and fetch the manifest?*
+
+### Verifying that players actually *play*
+
+The smoke check proves the API resolves servers. It cannot prove a person sees
+video: an embed that answers `200` can still be an empty shell, and a host that
+plays on your ISP can be dead on someone else's. `scripts/verify-players.mjs`
+closes that gap by asking a real browser.
+
+```bash
+npm i -D puppeteer                  # once; downloads a matching Chrome
+npm run verify:players              # the 6 newest episodes, every server
+npm run verify:players -- --limit 20 --write-dead
+npm run verify:players -- --slug one-piece-1x1 --slug naruto-1x1
+```
+
+Per server it reports one verdict — `playing`, `direct media`, `media in page`,
+`loaded, no media`, `empty page`, `unreachable`, `HTTP nnn` — with a screenshot
+in `verify-out/` and a machine-readable `verify-out/report.json`. A cross-origin
+embed only counts as `playing` when it actually requests an HLS playlist,
+segment or media file, which is the one signal a black rectangle cannot fake.
+Exit code `0` means every sampled episode had at least one working server.
+
+**No browser available?** `--backend node` follows each embed's redirect chain
+without Chrome. It is decisive for a host that answers `500` or an empty page,
+and merely suggestive for players that build their source in JavaScript.
+
+**Closing the loop.** `--write-dead` writes the hosts that failed on their own
+evidence into [`site/dead-hosts.json`](site/dead-hosts.json); the frontend reads
+that file on load, ranks those hosts behind every host known to work, and makes
+automatic failover walk past them. Nothing is hidden — a demoted server stays
+selectable, because a host that refuses one network may serve another. Only the
+host's own answers are recorded: `404`/`410` and `5xx` (except `503`) and empty
+pages. Connection resets and anti-bot walls are deliberately left out, since
+those describe the machine that ran the check.
+
 ### Serving a frontend from Cloudflare Pages (`site/` + `functions/`)
 
 `site/index.html` is a complete frontend for this API. It calls **`/proxy/*`**

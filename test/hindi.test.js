@@ -1,0 +1,279 @@
+/**
+ * test/hindi.test.js — the AnimeSalt (Hindi dub) source, without a network.
+ *
+ * AnimeSalt's chain is HTML → admin-ajax → episode page → CDN `getVideo`.
+ * The parts worth pinning are the parsers (they define what a season, an
+ * episode and a server even are) and the playback contract: the manifest is
+ * signed for this server's IP, so it must always be re-served through
+ * /api/stream and never cached.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
+  parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
+  parseSeasonButtons, parseSeriesMeta, resolveCdnSource, serverStats, stripTags,
+} from '../lib/animesalt.js';
+
+/* --------------------------------- helpers -------------------------------- */
+
+const jsonResponse = (payload, status = 200) => new Response(JSON.stringify(payload), {
+  status,
+  headers: { 'content-type': 'application/json' },
+});
+
+const htmlResponse = (html) => new Response(html, { headers: { 'content-type': 'text/html' } });
+
+const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64');
+
+/* --------------------------------- fixtures ------------------------------- */
+
+const LISTING_HTML = `
+<div class="listupd">
+  <article class="bs">
+    <div class="bsx"><a href="https://animesalt.cx/series/naruto-shippuden/">
+      <img data-src="https://image.tmdb.org/t/p/w500/kV27.jpg" src="data:image/gif;base64,R0lGOD">
+      <h2 class="entry-title">Naruto Shippuden</h2>
+      <span class="date">2007</span>
+    </a></div>
+  </article>
+  <article class="bs">
+    <div class="bsx"><a href="/series/blue-box-season-2/">
+      <img src="https://image.tmdb.org/t/p/w500/bluebox.jpg">
+      <h2 class="entry-title">Blue Box Season 2</h2>
+    </a></div>
+  </article>
+</div>`;
+
+const SERIES_HTML = `
+<h1 class="entry-title">Naruto Shippuden</h1>
+<meta property="og:image" content="https://image.tmdb.org/t/p/w342/kV27.jpg">
+<div class="description">Two and a half years after leaving the village…</div>
+<a href="https://animesalt.cx/category/year/2007/" class="annee-2007">2007</a>
+<a class="season-btn" data-post="1258" data-season="1">Season 1</a>
+<a class="season-btn" data-season="19" data-post="9942">Season 19</a>
+<div class="bixbox"><ul class="episode-list">
+  <li><a href="https://animesalt.cx/episode/naruto-shippuden-1x2/"><span class="num-epi">2</span>
+      <h2 class="entry-title">The Akatsuki Makes Its Move</h2></a>
+      <img src="https://img.animesalt.cx/images/12032/002.webp"></li>
+  <li><a href="https://animesalt.cx/episode/naruto-shippuden-1x1/"><span class="num-epi">1</span>
+      <h2 class="entry-title">Homecoming</h2></a></li>
+  <li><a href="https://animesalt.cx/episode/naruto-shippuden-1x1/"><span class="num-epi">1</span>
+      <h2 class="entry-title">Homecoming</h2></a></li>
+</ul></div>
+<a href="/category/language/hindi/">Hindi</a>
+<a href="/category/language/tamil/">Tamil</a>
+<a href="/category/genre/action/">Action</a>`;
+
+const EPISODE_HTML = `
+<h1 class="entry-title">As a Taijutsu User</h1>
+<div class="player"><iframe src="https://ravok.buzz/video/9f2c1ab34de5f607" allowfullscreen></iframe></div>
+<div class="player"><iframe src="https://as-cdn12.top/video/aabbccdd11223344"></iframe></div>
+<iframe src="https://ravok.buzz/video/9f2c1ab34de5f607"></iframe>
+<iframe src="https://animesalt.cx/multi-lang-plyr/player.php?data=${b64([
+  { language: 'Hindi', link: 'https://short.icu/hindi-track' },
+  { language: 'Tamil', link: 'https://short.icu/tamil-track' },
+])}"></iframe>`;
+
+/* ---------------------------- slug + catalogue ---------------------------- */
+
+test('an episode slug carries series, season and episode', () => {
+  assert.deepEqual(parseEpisodeSlug('naruto-shippuden-19x400'), {
+    seriesSlug: 'naruto-shippuden', season: 19, episode: 400, slug: 'naruto-shippuden-19x400',
+  });
+  assert.deepEqual(parseEpisodeSlug('https://animesalt.cx/episode/blue-box-season-2-1x3/'), {
+    seriesSlug: 'blue-box-season-2', season: 1, episode: 3, slug: 'blue-box-season-2-1x3',
+  });
+  assert.equal(parseEpisodeSlug('naruto-shippuden'), null);
+});
+
+test('the listing page yields cards with posters and years', () => {
+  const cards = parseCards(LISTING_HTML);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].slug, 'naruto-shippuden');
+  assert.equal(cards[0].title, 'Naruto Shippuden');
+  // data-src wins over the inline placeholder
+  assert.equal(cards[0].image, 'https://image.tmdb.org/t/p/w500/kV27.jpg');
+  assert.equal(cards[0].year, 2007);
+  assert.equal(cards[0].href, '#/hindi?slug=naruto-shippuden');
+  assert.equal(cards[1].slug, 'blue-box-season-2');
+});
+
+test('season buttons are read in either attribute order', () => {
+  assert.deepEqual(parseSeasonButtons(SERIES_HTML), [
+    { season: 1, post: 1258 },
+    { season: 19, post: 9942 },
+  ]);
+});
+
+test('episodes are de-duplicated, numbered and sorted', () => {
+  const episodes = parseEpisodes(SERIES_HTML, 1);
+  assert.equal(episodes.length, 2, 'the repeated <li> collapses');
+  assert.deepEqual(episodes.map((episode) => episode.number), [1, 2]);
+  assert.equal(episodes[1].title, 'The Akatsuki Makes Its Move');
+  assert.equal(episodes[0].slug, 'naruto-shippuden-1x1');
+  assert.equal(episodes[0].href, '#/hindi/watch?episode=naruto-shippuden-1x1');
+});
+
+test('series metadata keeps the language list and the seasons', () => {
+  const meta = parseSeriesMeta(SERIES_HTML, 'naruto-shippuden');
+  assert.equal(meta.title, 'Naruto Shippuden');
+  assert.equal(meta.poster, 'https://image.tmdb.org/t/p/w342/kV27.jpg');
+  assert.deepEqual(meta.languages, ['Hindi', 'Tamil']);
+  assert.deepEqual(meta.genres, ['Action']);
+  assert.equal(meta.seasons.length, 2);
+  assert.equal(meta.year, 2007);
+});
+
+/* --------------------------------- playback ------------------------------- */
+
+test('CDN embeds are found on any host, without duplicates', () => {
+  const embeds = parseCdnEmbeds(EPISODE_HTML);
+  assert.deepEqual(embeds.map((embed) => embed.host), ['ravok.buzz', 'as-cdn12.top']);
+  assert.equal(embeds[0].hash, '9f2c1ab34de5f607');
+  assert.equal(embeds[0].embedUrl, 'https://ravok.buzz/video/9f2c1ab34de5f607');
+});
+
+test('multi-language tracks decode from base64 and are marked gated', () => {
+  const tracks = parseMultiLangTracks(EPISODE_HTML);
+  assert.deepEqual(tracks.map((track) => track.language), ['Hindi', 'Tamil']);
+  assert.ok(tracks.every((track) => track.gated), 'short.icu links are a gate, not a player');
+  assert.equal(decodeBase64(''), '');
+});
+
+test('getVideo is turned into a signed HLS source', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    assert.match(String(url), /ravok\.buzz\/player\/index\.php\?data=abc12345&do=getVideo/);
+    assert.match(String(init.body), /hash=abc12345/);
+    return jsonResponse({
+      hls: true,
+      videoSource: 'https://ravok.buzz/hls/abc/master.m3u8?md5=deadbeef&expires=1700000000',
+    });
+  };
+  try {
+    const source = await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, { referer: 'https://animesalt.cx/' });
+    assert.equal(source.status, 'direct');
+    assert.equal(source.hls, true);
+    assert.equal(source.signed, true, 'the URL carries md5+expires, i.e. it is IP-bound');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('getVideo that names no source is no-media, not a dead host', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => jsonResponse({ hls: true, videoSource: '' });
+  try {
+    const source = await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, {});
+    assert.equal(source.status, 'no-media');
+    assert.match(source.error, /named no source/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('an episode resolves to proxied playback plus an honest gated row', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/episode/naruto-shippuden-19x400/')) return htmlResponse(EPISODE_HTML);
+    if (target.includes('ravok.buzz/player/index.php')) {
+      return jsonResponse({ hls: true, videoSource: 'https://ravok.buzz/hls/x/master.m3u8?md5=1&expires=2' });
+    }
+    if (target.includes('as-cdn12.top/player/index.php')) return new Response('', { status: 500 });
+    throw new Error(`unstubbed fetch: ${target}`);
+  };
+  try {
+    const result = await episodeAnimeSalt('naruto-shippuden-19x400', { proxyBase: 'https://api.example' });
+    assert.equal(result.season, 19);
+    assert.equal(result.episode, 400);
+
+    const ravok = result.servers.find((server) => server.name === 'ravok.buzz');
+    assert.equal(ravok.playback, 'stream');
+    assert.match(ravok.streamUrl, /^https:\/\/api\.example\/api\/stream\?url=/);
+    assert.ok(ravok.streamUrl.includes(encodeURIComponent('https://ravok.buzz/hls/x/master.m3u8?md5=1&expires=2')));
+
+    const dead = result.servers.find((server) => server.name === 'as-cdn12.top');
+    assert.equal(dead.playback, 'iframe', 'an unresolved host stays embeddable');
+
+    const gated = result.servers.find((server) => server.name === 'multi-lang-plyr');
+    assert.equal(gated.status, 'gated');
+    assert.equal(gated.streamUrl, null);
+    assert.deepEqual(gated.languages, ['Hindi', 'Tamil']);
+
+    assert.deepEqual(serverStats(result.servers), { total: 3, playable: 1, gated: 1, unreachable: 0 });
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+/* ---------------------------------- routes -------------------------------- */
+
+test('GET /api/hindi?episode= answers no-store with playable servers', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/episode/')) return htmlResponse(EPISODE_HTML);
+    if (target.includes('ravok.buzz/player/index.php')) {
+      return jsonResponse({ hls: true, videoSource: 'https://ravok.buzz/hls/x/master.m3u8?md5=1&expires=2' });
+    }
+    return jsonResponse({ hls: true, videoSource: '' });
+  };
+  try {
+    const { default: handler } = await import('../api/hindi.js');
+    const res = await handler(new Request('https://api.example/api/hindi?episode=naruto-shippuden-19x400'));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store', 'signed URLs must never be cached');
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.data.servers[0].playback, 'stream');
+    assert.match(body.data.summary, /resolved to direct video/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('GET /api/hindi?search= returns grid cards', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /animesalt\.cx\/\?s=naruto/);
+    return htmlResponse(LISTING_HTML);
+  };
+  try {
+    const { default: handler } = await import('../api/hindi.js');
+    const body = await (await handler(new Request('https://api.example/api/hindi?search=naruto'))).json();
+    assert.equal(body.data.mode, 'search');
+    assert.equal(body.data.items.length, 2);
+    assert.equal(body.stats.source, 'animesalt');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('a Cloudflare challenge is reported as a fixable configuration problem', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<title>Just a moment...</title>', { status: 403 });
+  try {
+    const { default: handler } = await import('../api/hindi.js');
+    const res = await handler(new Request('https://api.example/api/hindi?popular=1'));
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.equal(body.kind, 'challenge');
+    assert.match(body.hint, /ANIMESALT_PROXY/);
+    assert.match(body.hint, /Worker/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+/* ------------------------------- configuration ----------------------------- */
+
+test('base and proxy are environment-driven, never hard-coded', () => {
+  assert.equal(animesaltBase({}), 'https://animesalt.cx');
+  assert.equal(animesaltBase({ ANIMESALT_BASE: 'https://mirror.example/' }), 'https://mirror.example');
+  assert.equal(animesaltProxy({}), '');
+  assert.equal(stripTags('<b>Hello</b>&#39;world&#39;'), "Hello 'world'");
+});

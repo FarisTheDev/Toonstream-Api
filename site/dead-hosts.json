@@ -1,0 +1,6 @@
+{
+  "generatedAt": null,
+  "generator": "scripts/verify-players.mjs",
+  "note": "Hosts a real browser could not get to play. Empty until you run `npm run verify:players -- --write-dead`. Hosts listed here stay selectable but start behind every host known to work, and automatic failover walks past them.",
+  "hosts": {}
+}

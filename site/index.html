@@ -192,6 +192,8 @@
   .ep{display:flex;gap:10px;padding:8px;border-radius:12px;border:1px solid var(--line);background:var(--surface)}
   .ep:hover{border-color:var(--line-strong);background:var(--surface-2)}
   .ep img{width:84px;height:52px;object-fit:cover;border-radius:8px;flex:0 0 auto}
+  .ep .num{width:52px;height:52px;flex:0 0 auto;display:grid;place-items:center;border-radius:10px;
+    background:var(--surface-2);border:1px solid var(--line);font-weight:700;font-size:13px}
   .ep div{min-width:0}
   .ep b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ep span{font-size:11.5px;color:var(--muted)}
@@ -224,6 +226,8 @@
       <a href="#/" data-nav="home">Home</a>
       <a href="#/series" data-nav="series">Series</a>
       <a href="#/movies" data-nav="movies">Movies</a>
+      <a href="#/anime" data-nav="anime">Anime</a>
+      <a href="#/hindi" data-nav="hindi">Hindi</a>
       <a href="#/browse" data-nav="browse">Browse</a>
       <a href="#/schedule" data-nav="schedule">Schedule</a>
     </nav>
@@ -312,6 +316,7 @@ async function fetchJson(url, timeout = 30000) {
     if (!res.ok || !body || body.success === false) {
       const err = new Error(body?.error || `Request failed (${res.status})`);
       err.status = res.status;
+      err.body = body;   // views use `hint` for the "why", not just the "what"
       throw err;
     }
     // Some handlers (category, article) answer flat — `data` wins when present.
@@ -582,6 +587,7 @@ async function viewSeries(slug) {
           ${cats.slice(0, 8).map((c) => `<span class="chip">${esc(c)}</span>`).join('')}
         </div>
         ${active?.episodes?.length ? `<a class="btn" href="#/watch/${esc(slugOf(active.episodes[0].url))}">▶ Start watching</a>` : ''}
+        <a class="mini ghost" style="margin-left:8px" href="#/anime?slug=${encodeURIComponent(slug)}">Seasons &amp; episodes (AniList)</a>
       </div>
     </div>
 
@@ -616,6 +622,428 @@ async function viewSeries(slug) {
       renderSeason(Number(btn.dataset.season));
     });
   }
+}
+
+/* ------------------------------- anime view ------------------------------ */
+/* AniList entry == one season, so this is where Tooniboy's flat episode list
+ * becomes a TMDB-style show: numbered seasons, an episode grid per season, and
+ * specials (movies/OVAs) kept out of the season count. */
+
+const animeHash = (anilist, extra = '') => `#/anime?anilist=${anilist}${extra}`;
+
+function animeCardMarkup(item) {
+  const badge = item.rating ? `★ ${item.rating}` : (item.year || '');
+  const sub = [item.format ? item.format.replace('_', ' ') : null,
+    item.episodes ? `${item.episodes} ep` : null, item.status ? item.status.toLowerCase() : null]
+    .filter(Boolean).join(' · ');
+  return `<a class="card" href="${esc(item.href || animeHash(item.anilistId))}">
+    ${poster(item.title, item.image, { badge })}
+    <h3>${esc(item.title || 'Untitled')}</h3><p>${esc(sub)}</p></a>`;
+}
+
+/** #/anime with no id: AniList search + trending, the way into the player. */
+async function viewAnimeBrowse(params) {
+  const q = (params.get('search') || '').trim();
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head"><h2>Anime</h2><span class="hint">AniList metadata · AIOStreams playback</span></div>
+    ${skeletonGrid(12)}</section></div>`;
+
+  let items = [];
+  let error = null;
+  try {
+    const d = await api('/api/anime', q ? { search: q } : { popular: 1 });
+    items = d.items || [];
+  } catch (err) {
+    error = err;
+  }
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head">
+      <h2>${q ? `AniList · “${esc(q)}”` : 'Trending on AniList'}</h2>
+      <span class="hint">${items.length} title${items.length === 1 ? '' : 's'} · seasons split like TMDB</span>
+    </div>
+    <form id="animeSearch" style="display:flex;gap:8px;margin:0 0 18px;flex-wrap:wrap">
+      <input class="aio-input" name="q" type="search" value="${esc(q)}" placeholder="Search any anime by title…"
+        aria-label="Search anime on AniList"
+        style="flex:1;min-width:220px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:inherit;font:inherit">
+      <button class="btn" type="submit">Search</button>
+      ${q ? '<a class="mini ghost" href="#/anime" style="align-self:center">Clear</a>' : ''}
+    </form>
+    ${error ? errorState(error.message || 'AniList did not answer.')
+      : items.length ? `<div class="grid">${items.map(animeCardMarkup).join('')}</div>`
+      : `<div class="state"><h3>Nothing on AniList for that</h3>
+          <p>Try the English title, or a shorter phrase.</p></div>`}
+  </section></div>`;
+
+  document.getElementById('animeSearch')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const value = new FormData(ev.currentTarget).get('q')?.toString().trim() || '';
+    location.hash = value ? `#/anime?search=${encodeURIComponent(value)}` : '#/anime';
+  });
+}
+
+async function viewAnime(params) {
+  const anilist = Math.floor(Number(params.get('anilist') || 0)) || null;
+  const slug = params.get('slug') || '';
+  if (!anilist && !slug) return viewAnimeBrowse(params);
+
+  app.innerHTML = `<div class="wrap"><div class="detail"><div class="sk sk-card"></div>
+    <div><div class="sk" style="height:26px;width:55%"></div><div class="sk sk-line" style="width:90%"></div>
+    <div class="sk sk-line" style="width:70%"></div></div></div></div>`;
+
+  const d = await api('/api/anime', anilist ? { anilist } : { slug });
+  const seasons = d.seasons || [];
+  const specials = d.specials || [];
+  const active = seasons.find((s) => s.number === d.currentSeason) || seasons[0];
+
+  const meta = [
+    d.rating ? `<span><b>★ ${esc(d.rating)}</b> AniList</span>` : '',
+    d.year ? `<span>${esc(d.year)}</span>` : '',
+    seasons.length ? `<span>${seasons.length} season${seasons.length > 1 ? 's' : ''}</span>` : '',
+    d.seasons?.reduce((sum, s) => sum + (s.episodes || 0), 0) ? `<span>${d.seasons.reduce((sum, s) => sum + (s.episodes || 0), 0)} episodes</span>` : '',
+    d.format ? `<span>${esc(d.format.replace('_', ' '))}</span>` : '',
+    d.status ? `<span>${esc(d.status.replace(/_/g, ' ').toLowerCase())}</span>` : '',
+    d.airing && d.nextEpisode ? `<span class="hint">next episode ${esc(d.nextEpisode.episode)}</span>` : '',
+  ].filter(Boolean).join('');
+
+  app.innerHTML = `<div class="wrap">
+    <div class="detail">
+      <div>${poster(d.title, d.image, { badge: d.rating ? `★ ${d.rating}` : '' })}</div>
+      <div>
+        <h1>${esc(d.title || 'Anime')}</h1>
+        <div class="meta">${meta}</div>
+        <div class="chips" style="margin-bottom:14px">
+          ${(d.genres || []).slice(0, 8).map((g) => `<span class="chip">${esc(g)}</span>`).join('')}
+          ${(d.studios || []).slice(0, 3).map((g) => `<span class="chip">${esc(g)}</span>`).join('')}
+        </div>
+        ${d.description ? `<p class="hint" style="max-width:70ch;white-space:pre-line">${esc(d.description.slice(0, 700))}</p>` : ''}
+        ${active ? `<a class="btn" href="#/anime/watch?anilist=${esc(active.anilistId)}&ep=1&title=${encodeURIComponent(d.title || '')}">▶ Start season ${esc(active.number)}</a>` : ''}
+      </div>
+    </div>
+
+    ${seasons.length ? `<section class="section">
+      <div class="section-head"><h2>Seasons</h2><span class="hint">${seasons.length} on AniList</span></div>
+      <div class="chips" id="animeSeasonTabs" style="margin-bottom:14px">
+        ${seasons.map((s) => `<button class="chip ${s.number === (active?.number ?? 1) ? 'active' : ''}" data-season="${esc(s.number)}">
+          ${esc(s.title || `Season ${s.number}`)}${s.airing ? ' · airing' : ''}</button>`).join('')}
+      </div>
+      <div id="animeEpisodes"></div>
+    </section>` : `<div class="state"><h3>AniList has no seasons for this title</h3>
+      <p>There is nothing structured to play here yet.</p></div>`}
+
+    ${specials.length ? `<section class="section">
+      <div class="section-head"><h2>Specials &amp; movies</h2><span class="hint">${specials.length} · not seasons</span></div>
+      <div class="eps">${specials.map((s) => `
+        <a class="ep" href="#/anime/watch?anilist=${esc(s.anilistId)}&ep=1&title=${encodeURIComponent(s.title || '')}">
+          <div class="num">${esc((s.format || '').slice(0, 3))}</div>
+          <div><b>${esc(s.title)}</b><span>${esc(s.format || '')} · ${esc(s.year || '')}${s.episodes ? ` · ${esc(s.episodes)} ep` : ''}</span></div>
+        </a>`).join('')}</div>
+    </section>` : ''}
+  </div>`;
+
+  const renderSeason = (number) => {
+    const list = document.getElementById('animeEpisodes');
+    const season = seasons.find((s) => s.number === number) || seasons[0];
+    if (!list || !season) return;
+    const episodes = season.episodeList || [];
+    list.innerHTML = `<div class="section-head" style="margin-bottom:10px">
+        <h3>${esc(season.title || `Season ${season.number}`)}</h3>
+        <span class="hint">${episodes.length} episodes${season.episodes === null ? ' listed' : ''}</span>
+      </div>
+      <div class="eps">${episodes.map((e) => `
+        <a class="ep" href="#/anime/watch?anilist=${esc(season.anilistId)}&ep=${esc(e.number)}&title=${encodeURIComponent(season.title || '')}">
+          <div class="num">${esc(e.number)}</div>
+          <div><b>${esc(e.title || `Episode ${e.number}`)}</b><span>${esc(season.format || '')}</span></div>
+        </a>`).join('')}</div>`;
+  };
+
+  document.getElementById('animeSeasonTabs')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-season]');
+    if (!btn) return;
+    document.querySelectorAll('#animeSeasonTabs .chip').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderSeason(Number(btn.dataset.season));
+  });
+
+  if (seasons.length) renderSeason(active?.number ?? 1);
+}
+
+async function viewAnimeWatch(params) {
+  const anilist = Math.floor(Number(params.get('anilist') || 0)) || null;
+  const episode = Math.max(1, Math.floor(Number(params.get('ep') || 1)) || 1);
+  const title = params.get('title') || '';
+  if (!anilist) return viewNotFound();
+
+  app.innerHTML = `<div class="wrap"><div class="section"><div class="section-head">
+      <h2>${esc(title || 'Loading')} — episode ${episode}</h2></div>
+      <div class="player-shell"><div class="sk" style="width:100%;height:100%"></div></div>
+      <div class="sk sk-line" style="width:40%;margin-top:16px"></div></div></div>`;
+
+  const back = `<div class="section" style="padding-top:0"><a class="mini ghost" href="${animeHash(anilist)}">← All seasons</a></div>`;
+  let d;
+  try {
+    d = await api('/api/anime', { anilist, episode });
+  } catch (err) {
+    const hint = err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : '';
+    app.innerHTML = `<div class="wrap"><section class="section">${back}
+      ${errorState(err.message || 'Could not reach the stream service.')}${hint}</section></div>`;
+    return;
+  }
+
+  const servers = rankServers(d.servers || []);
+  const playable = servers.filter(canEmbed);
+
+  if (!playable.length) {
+    const why = d.needsDebrid
+      ? `<p>The stream service answered with ${servers.length} torrent(s) and no direct link.
+         A browser page cannot play a magnet — a debrid account turns those into playable URLs.</p>`
+      : `<p>No server returned a playable link for <b>anilist:${esc(anilist)}:${esc(episode)}</b>.</p>`;
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${back}
+      <div class="state"><h3>Nothing to play for this episode</h3>${why}
+        <p class="hint">This comes from AIOStreams, not from the Tooniboy catalogue — an empty answer usually means
+        the configured addons have no release for this episode.</p>
+        <a class="btn" href="${animeHash(anilist)}">← Back to the season list</a>
+      </div></section></div>`;
+    return;
+  }
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    ${back}
+    <div class="section-head">
+      <h2>${esc(title || `Episode ${episode}`)}</h2>
+      <span class="hint">${servers.length} source(s) · ${servers.filter((s) => (s.languages || []).includes('Hindi')).length} Hindi</span>
+    </div>
+    <div class="player-host" id="playerHost"></div>
+    <div class="nav-eps" style="margin-top:16px">
+      ${episode > 1 ? `<a class="mini ghost" href="#/anime/watch?anilist=${esc(anilist)}&ep=${esc(episode - 1)}&title=${encodeURIComponent(title)}">← Episode ${esc(episode - 1)}</a>` : ''}
+      <a class="mini ghost" href="#/anime/watch?anilist=${esc(anilist)}&ep=${esc(episode + 1)}&title=${encodeURIComponent(title)}">Episode ${esc(episode + 1)} →</a>
+    </div>
+    ${serverBarMarkup(servers, servers[startIndexFor(servers)])}
+  </section></div>`;
+
+  // Same player as the rest of the site: every server mounts, and an exhausted
+  // list says so instead of leaving a black rectangle.
+  const player = createPlayer({
+    servers,
+    box: document.getElementById('playerHost'),
+    startIndex: startIndexFor(servers),
+    onExhausted: () => {
+      const host = document.getElementById('playerHost');
+      if (!host) return;
+      host.querySelector('.player-broken')?.remove();
+      host.insertAdjacentHTML('beforeend', `<div class="state player-broken">
+        <h3>Every source failed</h3><p>These links come from your AIOStreams addons; none of them played here.</p>
+        <a class="btn" href="${animeHash(anilist)}">← Try another season</a></div>`);
+    },
+  });
+  wireServerBar((i) => player.select(i));
+}
+
+/** Where the player should start: the first playable server, in ranked order. */
+function startIndexFor(servers) {
+  const index = servers.findIndex(canEmbed);
+  return index < 0 ? 0 : index;
+}
+
+/* ------------------------------- hindi view ------------------------------ */
+/* AnimeSalt: the Hindi/Tamil/Telugu dub catalogue — the one Hindi source that
+ * answers a datacenter and hands out real players.
+ *
+ * Its playback is different from every other source here: the CDN manifest is
+ * signed against the IP of whoever asked for it, so the API resolves it once
+ * and hands back a /api/stream URL. That URL must be used verbatim — swapping
+ * it for the raw manifest gives every visitor a 403. */
+
+const hindiHash = (slug, season) => `#/hindi?slug=${encodeURIComponent(slug)}${season ? `&season=${season}` : ''}`;
+
+function hindiCardMarkup(item) {
+  const langs = (item.languages || []).filter(Boolean);
+  const badge = langs.includes('Hindi') ? 'Hindi' : (langs[0] || 'Dub');
+  const sub = [item.year || null, langs.join(' · ')].filter(Boolean).join(' · ');
+  return `<a class="card" href="${esc(item.href || hindiHash(item.slug))}">
+    ${poster(item.title, item.image, { badge })}
+    <h3>${esc(item.title || 'Untitled')}</h3><p>${esc(sub)}</p></a>`;
+}
+
+/** #/hindi — the dub catalogue, searchable. */
+async function viewHindi(params) {
+  const q = (params.get('search') || '').trim();
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head"><h2>Hindi</h2><span class="hint">Hindi · Tamil · Telugu dubs, with players</span></div>
+    ${skeletonGrid(12)}</section></div>`;
+
+  let items = [];
+  let error = null;
+  try {
+    const d = await api('/api/hindi', q ? { search: q } : { popular: 1 });
+    items = d.items || [];
+  } catch (err) {
+    error = err;
+  }
+
+  const hint = error?.body?.hint ? `<p class="hint">${esc(error.body.hint)}</p>` : '';
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head">
+      <h2>${q ? `AnimeSalt · “${esc(q)}”` : 'Most-watched dubs'}</h2>
+      <span class="hint">${items.length} title${items.length === 1 ? '' : 's'} · Hindi/Tamil/Telugu audio</span>
+    </div>
+    <form id="hindiSearch" style="display:flex;gap:8px;margin:0 0 18px;flex-wrap:wrap">
+      <input name="q" type="search" value="${esc(q)}" placeholder="Search the Hindi dub catalogue…"
+        aria-label="Search Hindi dub anime"
+        style="flex:1;min-width:220px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:inherit;font:inherit">
+      <button class="btn" type="submit">Search</button>
+      ${q ? '<a class="mini ghost" href="#/hindi" style="align-self:center">Clear</a>' : ''}
+    </form>
+    ${error ? errorState(error.message || 'The Hindi source did not answer.') + hint
+      : items.length ? `<div class="grid">${items.map(hindiCardMarkup).join('')}</div>`
+      : `<div class="state"><h3>Nothing in the dub catalogue for that</h3>
+          <p>AnimeSalt indexes Hindi dubs by English title — try a shorter phrase.</p></div>`}
+  </section></div>`;
+
+  document.getElementById('hindiSearch')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const value = new FormData(ev.currentTarget).get('q')?.toString().trim() || '';
+    location.hash = value ? `#/hindi?search=${encodeURIComponent(value)}` : '#/hindi';
+  });
+}
+
+/** #/hindi?slug=&season= — seasons and the episode grid for one of them. */
+async function viewHindiSeries(params) {
+  const slug = (params.get('slug') || '').trim();
+  const season = Math.floor(Number(params.get('season') || 0)) || undefined;
+  if (!slug) return viewNotFound();
+
+  app.innerHTML = `<div class="wrap"><div class="detail"><div class="sk sk-card"></div>
+    <div><div class="sk" style="height:26px;width:55%"></div><div class="sk sk-line" style="width:90%"></div>
+    <div class="sk sk-line" style="width:70%"></div></div></div></div>`;
+
+  let d;
+  try {
+    d = await api('/api/hindi', season ? { slug, season } : { slug });
+  } catch (err) {
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${errorState(err.message || 'That series is not on AnimeSalt.')}</section></div>`;
+    return;
+  }
+
+  const episodes = d.episodes || [];
+  const seasons = d.seasons || [];
+  const langs = (d.languages || []).filter(Boolean);
+  const meta = [
+    langs.length ? `<span><b>${esc(langs.join(' · '))}</b> audio</span>` : '',
+    d.year ? `<span>${esc(d.year)}</span>` : '',
+    seasons.length ? `<span>${seasons.length} season${seasons.length === 1 ? '' : 's'}</span>` : '',
+    episodes.length ? `<span>${episodes.length} episode${episodes.length === 1 ? '' : 's'} in this season</span>` : '',
+  ].filter(Boolean).join('');
+
+  app.innerHTML = `<div class="wrap">
+    <section class="section"><div class="detail">
+      <div class="poster-box">${poster(d.title, d.poster, { badge: 'AnimeSalt' })}</div>
+      <div>
+        <h1 style="margin:0 0 10px">${esc(d.title || slug)}</h1>
+        <div class="meta">${meta}</div>
+        ${d.overview ? `<p class="overview">${esc(d.overview)}</p>` : ''}
+        <p class="hint">Dubs come from AnimeSalt. Playback is resolved by this API and proxied,
+          so it works even where the CDN itself is blocked.</p>
+      </div>
+    </div></section>
+
+    <section class="section">
+      <div class="section-head"><h2>Seasons</h2>
+        <span class="hint">${seasons.length ? `Showing season ${esc(d.season)}` : 'No season list'}</span></div>
+      <div class="tabs" id="hindiSeasons">
+        ${seasons.map((s) => `<a class="mini ${s.number === d.season ? 'active' : 'ghost'}"
+            href="${hindiHash(slug, s.number)}">Season ${esc(s.number)}</a>`).join('')}
+      </div>
+    </section>
+
+    <section class="section" style="padding-top:0">
+      <div class="section-head"><h2>Episodes</h2><span class="hint">${episodes.length}</span></div>
+      ${episodes.length ? `<div class="eps">${episodes.map((e) => `
+        <a class="ep" href="${esc(e.href)}">
+          <span class="num">${esc(e.number)}</span>
+          <span class="ttl">${esc(e.title || `Episode ${e.number}`)}</span>
+        </a>`).join('')}</div>`
+      : `<div class="state"><h3>No episodes listed for this season</h3>
+          <p>AnimeSalt publishes seasons as separate post chunks — try another season.</p></div>`}
+    </section>
+  </div>`;
+}
+
+/** #/hindi/watch?episode=<slug-SxE> — the player, on the API's resolved streams. */
+async function viewHindiWatch(params) {
+  const episodeSlug = (params.get('episode') || '').trim();
+  if (!episodeSlug) return viewNotFound();
+
+  app.innerHTML = `<div class="wrap"><div class="section"><div class="section-head">
+      <h2>Loading episode…</h2></div>
+      <div class="player-shell"><div class="sk" style="width:100%;height:100%"></div></div></div></div>`;
+
+  let d;
+  try {
+    // ttl: 0 — the answer carries a signed, expiring stream URL; caching it
+    // would hand a stale link to the player on the next visit.
+    d = await api('/api/hindi', { episode: episodeSlug }, { ttl: 0 });
+  } catch (err) {
+    const hint = err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : '';
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${errorState(err.message || 'Could not resolve this episode.')}${hint}</section></div>`;
+    return;
+  }
+
+  const back = `<div class="section" style="padding-top:0">
+    <a class="mini ghost" href="${hindiHash(d.seriesSlug, d.season)}">← Season ${esc(d.season)}</a></div>`;
+  const servers = rankServers(d.servers || []);
+  const playable = servers.filter(canEmbed);
+  const languages = [...new Set(servers.flatMap((s) => s.languages || []))].filter(Boolean);
+
+  const step = (delta) => {
+    const next = d.episode + delta;
+    return next < 1 ? '' : `<a class="mini ghost" href="#/hindi/watch?episode=${encodeURIComponent(`${d.seriesSlug}-${d.season}x${next}`)}">Episode ${esc(next)} ${delta > 0 ? '→' : '←'}</a>`;
+  };
+
+  if (!playable.length) {
+    app.innerHTML = `<div class="wrap"><section class="section">${back}
+      <div class="state"><h3>Nothing to play for this episode</h3>
+        <p>${esc(d.summary || 'AnimeSalt listed no source this API could resolve.')}</p>
+        ${languages.length ? `<p class="hint">Language tracks advertised: ${esc(languages.join(', '))} —
+          those sit behind a URL shortener on the source site, so they are not playable here.</p>` : ''}
+        <a class="btn" href="${hindiHash(d.seriesSlug, d.season)}">← Back to the episode list</a>
+      </div></section></div>`;
+    return;
+  }
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    ${back}
+    <div class="section-head">
+      <h2>Season ${esc(d.season)} · Episode ${esc(d.episode)}</h2>
+      <span class="hint">${servers.length} source(s)${languages.length ? ` · ${esc(languages.join(' / '))}` : ''}</span>
+    </div>
+    <div class="player-host" id="playerHost"></div>
+    <div class="nav-eps" style="margin-top:16px">${step(-1)}${step(1)}</div>
+    ${serverBarMarkup(servers, servers[startIndexFor(servers)])}
+    ${servers.some((s) => s.status === 'gated') ? `<p class="hint">The Hindi/Tamil tracks on AnimeSalt live behind a
+      link shortener; the rows above are the CDN mirrors, which carry the multi-audio file.</p>` : ''}
+  </section></div>`;
+
+  const player = createPlayer({
+    servers,
+    box: document.getElementById('playerHost'),
+    startIndex: startIndexFor(servers),
+    onExhausted: () => {
+      const host = document.getElementById('playerHost');
+      if (!host) return;
+      host.querySelector('.player-broken')?.remove();
+      host.insertAdjacentHTML('beforeend', `<div class="state player-broken">
+        <h3>Every source failed</h3>
+        <p>AnimeSalt's CDN answered, but no stream played here. The manifests are signed per
+        request, so this usually means the signature expired mid-play — reload to get a fresh one.</p>
+        <a class="btn" href="${hindiHash(d.seriesSlug, d.season)}">← Pick another episode</a></div>`);
+    },
+  });
+  wireServerBar((i) => player.select(i));
 }
 
 /* ------------------------------ player engine ---------------------------- */
@@ -705,8 +1133,41 @@ function noteServer(host, good) {
   } catch { /* private mode / quota — ranking is a nicety */ }
 }
 
+/* Hosts a real browser could not play, recorded by scripts/verify-players.mjs
+ * and shipped next to this file as `dead-hosts.json`. They stay selectable — a
+ * host that fails from one network can play from another — but they start
+ * behind every host known to work, and automatic failover walks past them. */
+const DEAD_HOSTS_FILE = 'dead-hosts.json';
+let deadHosts = new Set();
+
+function setDeadHosts(payload) {
+  const hosts = payload?.hosts || {};
+  deadHosts = new Set(Object.entries(hosts)
+    .filter(([, info]) => !info || info.verdict !== 'network')
+    .map(([host]) => String(host || '').toLowerCase())
+    .filter(Boolean));
+  return deadHosts;
+}
+
+function isDeadHost(host) {
+  return !!host && deadHosts.has(String(host).toLowerCase());
+}
+
+/** Best-effort: file://, static-only hosting and offline all end up here. */
+async function loadDeadHosts() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    const res = await fetch(DEAD_HOSTS_FILE, { cache: 'no-cache', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) setDeadHosts(await res.json());
+  } catch { /* ranking is a nicety, never a reason not to render */ }
+  return deadHosts;
+}
+
 /** Streams first (real <video>: resume works), then embeds, then dead entries;
- *  hosts that failed here before sink below the ones that worked. */
+ *  hosts that failed here before sink below the ones that worked, and hosts a
+ *  browser check proved dead sink below both. */
 function rankServers(list) {
   const rank = { stream: 0, iframe: 1, download: 2, none: 3 };
   return (list || []).filter(Boolean)
@@ -716,10 +1177,12 @@ function rankServers(list) {
         s, i,
         k: rank[serverKind(s)],
         flagged: s.status === 'unreachable' ? 1 : 0,   // the API could not reach it either
+        known: isDeadHost(hostOf(s)) ? 1 : 0,          // a browser check never got it to play
         shaky: score.bad > score.ok ? 1 : 0,
       };
     })
-    .sort((a, b) => (a.k - b.k) || (a.flagged - b.flagged) || (a.shaky - b.shaky) || (a.i - b.i))
+    .sort((a, b) => (a.k - b.k) || (a.flagged - b.flagged) || (a.known - b.known)
+      || (a.shaky - b.shaky) || (a.i - b.i))
     .map((x) => x.s);
 }
 
@@ -860,8 +1323,9 @@ function createPlayer({ servers, box, startIndex = 0, onStream, onExhausted }) {
     if (manualPick) return;                  // they asked for this one on purpose
 
     const others = servers.filter((cand) => cand !== server && canEmbed(cand));
-    const trusted = others.filter((cand) => cand.status !== 'unreachable');
-    const pool = trusted.length ? trusted : others;   // the API's own "unreachable" verdict still counts
+    const healthy = others.filter((cand) => cand.status !== 'unreachable');
+    const trusted = healthy.filter((cand) => !isDeadHost(hostOf(cand)));
+    const pool = trusted.length ? trusted : (healthy.length ? healthy : others);   // the API's own "unreachable" verdict still counts
     const results = await Promise.all(pool.map((cand) => probeReachable(cand.src).then((good) => ({ cand, good }))));
     for (const { cand, good } of results) markBar(cand, good ? 'reachable' : 'blocked');
     const winner = results.find((r) => r.good);
@@ -923,12 +1387,25 @@ function createPlayer({ servers, box, startIndex = 0, onStream, onExhausted }) {
       return;
     }
     attempts += 1;
-    for (let step = 1; step <= servers.length; step++) {
-      const i = (index + step) % servers.length;
-      if (!canEmbed(servers[i])) continue;
-      show(i, `${why} → ${serverLabel(servers[i], i + 1)}`);
+    // Walk past hosts a browser check proved dead; only settle for one when
+    // there is nothing else left (the visitor can still pick it by hand).
+    const seek = (skipKnownDead) => {
+      for (let step = 1; step <= servers.length; step++) {
+        const i = (index + step) % servers.length;
+        if (!canEmbed(servers[i])) continue;
+        if (skipKnownDead && isDeadHost(hostOf(servers[i]))) continue;
+        return i;
+      }
+      return -1;
+    };
+    const nextIndex = seek(true);
+    const i = nextIndex >= 0 ? nextIndex : seek(false);
+    if (i < 0) {
+      setStatus(`${why}. No other server responded`);
+      toast(`${why} — every server has been tried. Use “Open in new tab”.`);
       return;
     }
+    show(i, `${why} → ${serverLabel(servers[i], i + 1)}`);
   };
 
   box.addEventListener('click', (ev) => {
@@ -1029,6 +1506,17 @@ async function viewWatch(slug) {
         ${d.episodeUrl ? `Still nothing? Compare with the <a href="${esc(safeUrl(d.episodeUrl))}" target="_blank" rel="noopener">source page</a>.` : ''}</div>` : ''}
     </div>
 
+    <section class="section">
+      <div class="section-head"><h2>AIOStreams sources</h2>
+        <span class="hint">another host list · direct HLS · Hindi first</span></div>
+      <div class="state" id="aioPanel" style="border:0;background:transparent">
+        <p>These players are whatever Tooniboy publishes. AIOStreams is a second opinion:
+          it asks your configured addons for this same episode and hands back direct links.</p>
+        <button class="btn" id="aioFind" type="button">Find this episode on AIOStreams</button>
+        <a class="mini ghost" style="margin-left:8px" href="#/anime">Browse AniList instead</a>
+      </div>
+    </section>
+
     ${(d.episodes || []).length ? `<section class="section">
       <div class="section-head"><h2>More episodes</h2><span class="hint">${d.episodes.length} listed</span></div>
       <div class="eps">${d.episodes.slice(0, 60).map((e) => `
@@ -1080,7 +1568,46 @@ async function viewWatch(slug) {
   });
 
   wireServerBar((i) => player.select(i));
+
+  /* Tooniboy slugs carry the season/episode ("naruto-1x2"), which is exactly
+   * what the AniList season list needs to line up. Resolve on demand — most
+   * visits never touch AIOStreams. */
+  document.getElementById('aioFind')?.addEventListener('click', async () => {
+    const panel = document.getElementById('aioPanel');
+    if (!panel) return;
+    const match = String(slug).match(/-(\d+)x(\d+)$/);
+    const seasonNo = Number(match?.[1] || 1) || 1;
+    const episodeNo = Number(match?.[2] || 1) || 1;
+    const seriesTitle = d.seriesTitle || String(d.title || slug).replace(/-\d+x\d+$/i, '');
+    panel.innerHTML = `<p class="hint">Matching “${esc(seriesTitle)}” on AniList…</p>`;
+
+    try {
+      const tree = await api('/api/anime', {
+        title: seriesTitle,
+        year: d.year,
+        episodes: Array.isArray(d.episodes) && d.episodes.length ? d.episodes.length : undefined,
+      });
+      const seasons = tree.seasons || [];
+      const season = seasons.find((x) => x.number === seasonNo)
+        || (seasons.length === 1 ? seasons[0] : null);
+      if (!season) {
+        panel.innerHTML = `<p>AniList lists ${seasons.length} season(s) for this title and none matches
+          season ${esc(seasonNo)} of the Tooniboy page. Pick the right one by hand:</p>
+          <div class="chips" style="margin-top:10px">${seasons.map((x) => `<a class="chip"
+            href="${animeHash(x.anilistId)}">${esc(x.title || `Season ${x.number}`)}</a>`).join('')}</div>`;
+        return;
+      }
+      location.hash = `#/anime/watch?anilist=${esc(season.anilistId)}&ep=${esc(episodeNo)}`
+        + `&title=${encodeURIComponent(season.title || tree.title || seriesTitle)}`;
+    } catch (err) {
+      panel.innerHTML = `<p>${esc(err.message || 'AniList lookup failed.')}</p>
+        ${err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
+        <p class="hint">AIOStreams needs <code>AIOSTREAMS_CONFIG</code> on the API deployment.</p>
+        <a class="btn" href="#/anime">Browse AniList</a>`;
+    }
+  });
 }
+
 
 /* ------------------------------ movie detail ----------------------------- */
 
@@ -1176,7 +1703,7 @@ function parseHash() {
   return { segs, params: new URLSearchParams(queryPart || '') };
 }
 
-const NAV_MAP = { '': 'home', series: 'series', movies: 'movies', browse: 'browse', schedule: 'schedule' };
+const NAV_MAP = { '': 'home', series: 'series', movies: 'movies', anime: 'anime', hindi: 'hindi', browse: 'browse', schedule: 'schedule' };
 
 async function route() {
   const { segs, params } = parseHash();
@@ -1209,6 +1736,13 @@ async function route() {
         if (!second) return await viewMoviesList(page);
         return await viewMovie(second);
       case 'movie': return await viewMovie(second);
+      case 'anime':
+        if (second === 'watch') return await viewAnimeWatch(params);
+        return await viewAnime(params);
+      case 'hindi':
+        if (second === 'watch') return await viewHindiWatch(params);
+        if (params.get('slug')) return await viewHindiSeries(params);
+        return await viewHindi(params);
       case 'category': return await viewCategory(segs.slice(1).join('/') || 'anime', page);
       case 'cast': return await viewCast(second, page);
       default: return viewNotFound();
@@ -1257,7 +1791,10 @@ searchInput.addEventListener('keydown', (ev) => {
 });
 
 window.addEventListener('hashchange', () => { route(); window.scrollTo({ top: 0, behavior: 'instant' }); });
-route();
+
+// The dead-host list changes what the first watch page shows, so it is read
+// before the first route — and a missing/blocked file just renders anyway.
+loadDeadHosts().finally(() => route());
 </script>
 </body>
 </html>
