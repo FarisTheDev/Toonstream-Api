@@ -302,8 +302,13 @@ RAW[1735] = rawMedia(1735, 'Naruto: Shippuden', {
   relations: [
     { type: 'PREQUEL', node: rel(20, 'Naruto', { episodes: 220, year: 2002, start: { year: 2002, month: 10, day: 3 } }) },
     { type: 'SEQUEL', node: rel(34566, 'Boruto: Naruto Next Generations', { episodes: 293, year: 2017, start: { year: 2017, month: 4, day: 5 } }) },
+    // AniList relation edges point at the manga too. Asking for these as anime
+    // is a 404 that, batched, used to null the entire response.
+    { type: 'ADAPTATION', node: rel(30011, 'Naruto (manga)', { format: 'MANGA', episodes: null, year: 1999 }) },
+    { type: 'ADAPTATION', node: rel(999999, 'A dangling id', { format: 'MANGA', episodes: null, year: 2000 }) },
   ],
 });
+RAW[30011] = { id: 30011, type: 'MANGA', format: 'MANGA', status: 'FINISHED', chapters: 700, seasonYear: 1999, title: { romaji: 'Naruto', english: 'Naruto' }, coverImage: { large: 'https://img.example/30011.jpg' } };
 RAW[34566] = rawMedia(34566, 'Boruto: Naruto Next Generations', {
   episodes: 293, year: 2017, start: { year: 2017, month: 4, day: 5 },
   relations: [{ type: 'PREQUEL', node: rel(1735, 'Naruto: Shippuden', { episodes: 500, year: 2007, start: { year: 2007, month: 2, day: 15 } }) }],
@@ -397,6 +402,12 @@ function stubNetwork({ aio = null, series = null } = {}) {
       if (aliased.length) {
         const data = {};
         for (const block of aliased) data[block.alias] = project(RAW[idOf(block)] || null, block.selection);
+        // AniList nulls the *whole* selection when one alias misses, and says
+        // so with errors[]. A client that throws on that discards good data.
+        if (Object.values(data).some((value) => value == null)) {
+          const errors = [{ message: 'Not Found.', status: 404 }];
+          return new Response(JSON.stringify({ data, errors }), { status: 404, headers: { 'content-type': 'application/json' } });
+        }
         return jsonResponse({ data });
       }
       const only = blocks[0];
@@ -565,6 +576,24 @@ test('AniList queries stay inside the ceilings production enforces', async () =>
       const aliases = (query.match(/Media\s*\(/g) || []).length;
       assert.ok(aliases <= 8, `batched at ${aliases} Media blocks, expected <= 8`);
     }
+  } finally {
+    net.restore();
+  }
+});
+
+
+test('one unknown id in a batch does not poison the rest', async () => {
+  const net = stubNetwork();
+  try {
+    const { default: handler } = await import('../api/anime.js');
+    const res = await handler(new Request('https://api.example/api/anime?anilist=1735'));
+    const body = await res.json();
+    assert.equal(res.status, 200, 'the batch had a null alias; the answer is still the answer');
+    // The manga adaptation is a relation edge, and it is not a season.
+    assert.deepEqual(body.data.seasons.map((s) => s.anilistId), [20, 1735, 34566]);
+    assert.equal(body.data.specialCount, 1, 'manga edges never become specials');
+    assert.ok(net.queries.some((q) => /Media\(id: \d+\)/.test(q) && !/type: ANIME/.test(q)),
+      'hops ask for the id alone, so a manga id cannot 404 the batch');
   } finally {
     net.restore();
   }
