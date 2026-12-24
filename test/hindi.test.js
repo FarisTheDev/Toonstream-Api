@@ -376,3 +376,32 @@ test('when getVideo returns a player page instead of JSON, the page is read', as
     globalThis.fetch = real;
   }
 });
+
+
+test('getVideo is called the way the CDN page calls it, cookies included', async () => {
+  const real = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init = {}) => {
+    seen.push({ url: String(url), headers: init.headers, method: init.method });
+    if (String(url).includes('/video/')) {
+      return new Response('<html>player</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html', 'set-cookie': 'sess=abc123; path=/; HttpOnly' },
+      });
+    }
+    return new Response('not json', { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  try {
+    await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, { referer: 'https://animesalt.cx/' });
+    const post = seen.find((call) => call.url.includes('/player/index.php'));
+    assert.equal(post.method, 'POST');
+    assert.equal(post.headers.origin, 'https://ravok.buzz', 'an XHR carries Origin');
+    assert.equal(post.headers['x-requested-with'], 'XMLHttpRequest');
+    assert.match(post.headers.accept, /application\/json/);
+    assert.match(post.headers.cookie, /sess=abc123/, 'the player page\'s cookie is reused');
+    // the priming GET came first, so the jar was filled before the POST
+    assert.ok(seen.findIndex((call) => call.url.includes('/video/')) < seen.indexOf(post));
+  } finally {
+    globalThis.fetch = real;
+  }
+});
