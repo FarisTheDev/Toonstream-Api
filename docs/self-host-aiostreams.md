@@ -55,6 +55,30 @@ docker compose up -d
 docker compose logs -f aiostreams     # wait for "listening on 3000"
 ```
 
+**If `BASE_URL` comes out as `http://:3000`**, the host-grabbing `curl` answered
+nothing — some providers block `ifconfig.me`, and a minimal image may not have
+`curl` at all. Get the address another way:
+
+```bash
+wget -qO- https://icanhazip.com          # or: curl -s https://api.ipify.org
+ip -4 addr show scope global | grep -oP '(?<=inet\s)\d+(\.\d+){3}'
+```
+
+If `ip` reports a private address (`10.`, `172.16–31.`, `192.168.`), the box is
+behind NAT and the address you need is the public one on your provider's
+dashboard. An IPv6-only box needs brackets: `BASE_URL=http://[2001:db8::1]:3000`.
+
+Then fix the line and **recreate** the container — `docker compose up -d` alone
+will not re-read a changed `.env`:
+
+```bash
+sed -i "s|^BASE_URL=.*|BASE_URL=http://REAL_IP:3000|" .env
+docker compose up -d --force-recreate aiostreams
+```
+
+Configurations minted while `BASE_URL` was wrong carry that broken base — delete
+them and save again once it is right.
+
 Data lives in `/app/data` (SQLite, no database needed) — keep the `./data` volume.
 
 ---
