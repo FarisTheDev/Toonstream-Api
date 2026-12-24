@@ -344,3 +344,35 @@ test('debug mode explains what came back instead of guessing', async () => {
     globalThis.fetch = real;
   }
 });
+
+
+test('when getVideo returns a player page instead of JSON, the page is read', async () => {
+  const real = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/player/index.php')) {
+      // Exactly what production saw: 200, HTML, ~17 KB, no JSON.
+      return new Response('<html><body><div id="player"></div><script src="/js/jw.js"></script></body></html>', {
+        status: 200, headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (target.includes('/video/')) {
+      return htmlResponse(`<html><body><script>
+        jwplayer("player").setup({ sources: [{ file: "https://ravok.buzz/hls/z/master.m3u8?md5=1&expires=2" }] });
+      </script></body></html>`);
+    }
+    throw new Error(`unstubbed fetch: ${target}`);
+  };
+  try {
+    const source = await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, { referer: 'https://animesalt.cx/' });
+    assert.equal(source.status, 'direct', 'the player page carries the manifest');
+    assert.equal(source.mediaUrl, 'https://ravok.buzz/hls/z/master.m3u8?md5=1&expires=2');
+    assert.equal(source.hls, true);
+    assert.equal(source.probe.via, 'player-page');
+    assert.ok(calls.some((call) => call.includes('/video/abc12345')), 'the CDN page itself was fetched');
+  } finally {
+    globalThis.fetch = real;
+  }
+});

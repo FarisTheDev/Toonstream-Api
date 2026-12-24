@@ -1369,6 +1369,22 @@ curl "https://<your-host>/api/hindi?episode=naruto-shippuden-19x400"
 host's own answer (it named no source), while `unreachable` describes the machine
 that checked and never condemns a host.
 
+Add `&debug=1` to see what the CDN actually answered. Each server gains a
+`probe` with the HTTP status, content type, byte count and — in debug mode — a
+160-character snippet:
+
+```bash
+curl "https://<your-host>/api/hindi?episode=naruto-shippuden-1x1&debug=1"
+# → "probe": { "httpStatus": 200, "contentType": "text/html; charset=utf-8",
+#              "bytes": 17110, "via": "player-page" }
+```
+
+`getVideo` is tried first because it is the cheap, structured path. When it stops
+answering JSON (as it did in production, returning the CDN's full HTML player
+page instead), the page is handed to the repo's generic embed resolver, so a
+shape change in the CDN degrades to slower resolution rather than to a dead
+source. `probe.via` says which path produced the answer.
+
 ### Cloudflare
 
 AnimeSalt sits behind Cloudflare's bot fight on its HTML pages. Residential IPs
