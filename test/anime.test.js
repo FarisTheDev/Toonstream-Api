@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  buildSeasonGraph, episodesFor, normalizeAnime, normalizeTitle, pickBestMatch, trimNode,
+  buildSeasonGraph, clearAnilistCache, episodesFor, normalizeAnime, normalizeTitle, pickBestMatch, trimNode,
 } from '../lib/anilist.js';
 import {
   languagesOf, normalizeStreams, qualityOf, streamUrlFor,
@@ -379,6 +379,9 @@ const jsonResponse = (body) => new Response(JSON.stringify(body), { status: 200,
 /** Replaces global fetch for one test: AniList GraphQL, AIOStreams, and this
  *  API's own /api/series (used by ?slug=). */
 function stubNetwork({ aio = null, series = null } = {}) {
+  // The loader caches answers per process; one test's fixtures must not leak
+  // into the next one's.
+  clearAnilistCache();
   const calls = [];
   const queries = [];
   const real = globalThis.fetch;
@@ -573,6 +576,12 @@ test('AniList queries stay inside the ceilings production enforces', async () =>
       // asking for both in one selection is what blew the 500-complexity budget.
       const both = /relations\s*\{/.test(query) && /streamingEpisodes/.test(query);
       assert.equal(both, false, 'a query never mixes the two expensive selections');
+      // The full field list may accompany relations only when it is the single
+      // Media in the query; batched, it is what blew the 500 ceiling.
+      const blocks = (query.match(/Media\s*\(/g) || []).length;
+      if (/description\(asHtml/.test(query) && blocks > 1) {
+        assert.equal(blocks, 1, 'the heavy field list is never batched');
+      }
       const aliases = (query.match(/Media\s*\(/g) || []).length;
       assert.ok(aliases <= 8, `batched at ${aliases} Media blocks, expected <= 8`);
     }
@@ -595,6 +604,33 @@ test('one unknown id in a batch does not poison the rest', async () => {
     assert.ok(net.queries.some((q) => /Media\(id: \d+\)/.test(q) && !/type: ANIME/.test(q)),
       'hops ask for the id alone, so a manga id cannot 404 the batch');
   } finally {
+    net.restore();
+  }
+});
+
+
+test('a rate limit mid-walk costs seasons, not the page', async () => {
+  const net = stubNetwork();
+  const realFetch = globalThis.fetch;
+  let anilistCalls = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('graphql.anilist.co')) {
+      anilistCalls += 1;
+      // The root answers; every enrichment after it is throttled.
+      if (anilistCalls > 1) return new Response('{"errors":[{"message":"Too Many Requests"}]}', { status: 429 });
+    }
+    return realFetch(url, init);
+  };
+  try {
+    const { default: handler } = await import('../api/anime.js');
+    const res = await handler(new Request('https://api.example/api/anime?anilist=1735'));
+    const body = await res.json();
+    assert.equal(res.status, 200, 'the show it did load is still the show you get');
+    assert.equal(body.data.title, 'Naruto: Shippuden');
+    assert.equal(body.data.seasonCount, 1, 'neighbours were throttled away, the root remains');
+    assert.equal(body.data.currentSeason, 1);
+  } finally {
+    globalThis.fetch = realFetch;
     net.restore();
   }
 });
