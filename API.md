@@ -1379,6 +1379,17 @@ curl "https://<your-host>/api/hindi?episode=naruto-shippuden-1x1&debug=1"
 #              "bytes": 17110, "via": "player-page" }
 ```
 
+`?verify=1` goes one step further: it fetches the stream URL it just handed out
+(its own `/api/stream` proxy) and reports what came back — `httpStatus`,
+`contentType`, byte count and the manifest's first line. Only the resolving
+machine can answer that, because the signature is bound to its IP:
+
+```bash
+curl "https://<your-host>/api/hindi?episode=one-punch-man-1x1&verify=1"
+# → "verify": { "ok": true, "contentType": "application/vnd.apple.mpegurl",
+#               "firstLine": "#EXTM3U" }
+```
+
 `getVideo` is tried first because it is the cheap, structured path. When it stops
 answering JSON (as it did in production, returning the CDN's full HTML player
 page instead), the page is handed to the repo's generic embed resolver, so a
