@@ -998,7 +998,20 @@ AIOStreams player offers the Hindi search too.
 In the frontend, **Hindi** in the nav (`#/hindi`) is the dub catalogue with a
 search box, `#/hindi?slug=<series>&season=<n>` is the season + episode view, and
 `#/hindi/watch?episode=<slug-SxE>` plays it in the same player as everything
-else. `npm run verify:hindi` answers the only question that matters before
+else. A link that carries a foreign title — `#/hindi?title=Naruto%3A%20Shippuden&season=19&episode=400`
+— is resolved through the translate mode before the view renders, so a link
+copied out of the player lands on the episode rather than on a search box.
+
+### When the API says no
+
+Three failures are reported differently on purpose, because each has its own
+next step: a **429** means AniList is rate-limiting this deployment's IP (it
+clears in about a minute, and the page says so), a **400 with
+`No AIOStreams configuration`** means the stream service was never configured
+(so the player screen offers the Tooniboy players and the AnimeSalt catalogue
+instead of an empty box), and everything else is a genuine error with the API's
+own words. The Anime tree used to be awaited with no `catch` at all, which left
+its skeleton shimmering forever — indistinguishable from loading. `npm run verify:hindi` answers the only question that matters before
 trusting it in production: *can this machine resolve and fetch the manifest?*
 
 ### Verifying that players actually *play*
