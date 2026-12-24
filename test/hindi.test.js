@@ -14,8 +14,8 @@ import assert from 'node:assert/strict';
 import {
   absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
-  parseLoosePayload, parseSeasonButtons, parseSeriesMeta, resolveCdnSource, serverStats,
-  stripTags, verifyPlayback,
+  parseLoosePayload, parseSeasonButtons, parseSeriesMeta, proxyStreamUrl, resolveCdnSource,
+  serverStats, stripTags, verifyPlayback,
 } from '../lib/animesalt.js';
 
 /* --------------------------------- helpers -------------------------------- */
@@ -461,6 +461,38 @@ test('verify plays the URL we handed out and reads the manifest', async () => {
     const broken = await verifyPlayback({ streamUrl: 'https://api.example/api/stream?url=y' });
     assert.equal(broken.ok, true, 'a manifest is a manifest');
     assert.equal((await verifyPlayback({ streamUrl: null })).ok, false);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+
+test('the manifest request carries the CDN cookie through the proxy', () => {
+  const url = proxyStreamUrl('https://api.example', 'https://ravok.buzz/hls/m.m3u8?md5=1', 'https://ravok.buzz/video/x', 'sess=abc');
+  assert.match(url, /\/api\/stream\?url=/);
+  assert.match(url, /referer=https%3A%2F%2Fravok\.buzz%2Fvideo%2Fx/);
+  assert.match(url, /cookie=sess%3Dabc/);
+
+  const bare = proxyStreamUrl('https://api.example', 'https://x/m.m3u8');
+  assert.equal(bare, 'https://api.example/api/stream?url=https%3A%2F%2Fx%2Fm.m3u8');
+});
+
+test('an episode hands the proxy the cookie its getVideo needed', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/episode/')) {
+      return htmlResponse('<iframe src="https://ravok.buzz/video/abc12345"></iframe>');
+    }
+    if (target.includes('/video/')) {
+      return new Response('', { status: 200, headers: { 'set-cookie': 'sess=abc123; path=/' } });
+    }
+    return new Response("{'hls':true,'videoSource':'https:\\/\\/ravok.buzz\\/cdn\\/hls\\/z\\/master.m3u8?md5=1'}",
+      { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  try {
+    const result = await episodeAnimeSalt('show-1x1', { proxyBase: 'https://api.example' });
+    assert.match(result.servers[0].streamUrl, /cookie=sess%3Dabc123/);
   } finally {
     globalThis.fetch = real;
   }
