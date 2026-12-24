@@ -856,6 +856,27 @@ async function viewAnimeWatch(params) {
   const servers = rankServers(d.servers || []);
   const playable = servers.filter(canEmbed);
 
+  // Debrid links are often .mkv, which no browser demuxes: the API marks those
+  // `playback: download` rather than letting a <video> sit there silent. Say
+  // what they are and hand over the links.
+  const downloads = servers.filter((s) => serverKind(s) === 'download');
+  if (!playable.length && downloads.length) {
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${back}
+      <div class="state">
+        <h3>${downloads.length} file${downloads.length === 1 ? '' : 's'}, no player</h3>
+        <p>AIOStreams answered with direct links, but every one is a container a browser cannot
+        play — MKV above all. These open in a video player on your machine instead.</p>
+        <div class="chips" style="justify-content:center;margin:14px 0">
+          ${downloads.map((s) => `<a class="chip" href="${esc(safeUrl(s.originalSrc || s.src))}"
+            target="_blank" rel="noopener">⤓ ${esc(serverLabel(s))}${s.quality ? ` · ${esc(s.quality)}` : ''}</a>`).join('')}
+        </div>
+        <p class="hint">${esc(downloads[0].note || '')}</p>
+        <a class="btn" href="${animeHash(anilist)}">← Back to the season list</a>
+      </div></section></div>`;
+    return;
+  }
+
   if (!playable.length) {
     const why = d.needsDebrid
       ? `<p>The stream service answered with ${servers.length} torrent(s) and no direct link.

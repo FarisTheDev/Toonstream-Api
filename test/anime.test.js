@@ -634,3 +634,25 @@ test('a rate limit mid-walk costs seasons, not the page', async () => {
     net.restore();
   }
 });
+
+
+test('a container the browser cannot open is a download, not a player', () => {
+  const payload = {
+    streams: [
+      { name: 'RD · 1080p', url: 'https://rd.example/file/Naruto.S01E01.1080p.mkv?token=x' },
+      { name: 'RD · 720p', url: 'https://rd.example/file/Naruto.S01E01.720p.mp4' },
+      { name: 'RD · HLS', url: 'https://rd.example/playlist/master.m3u8' },
+    ],
+  };
+  const { servers, stats } = normalizeStreams(payload, { origin: 'https://api.example' });
+  const byQuality = Object.fromEntries(servers.map((s) => [s.quality || 'none', s]));
+
+  assert.equal(byQuality['1080p']?.playback, 'download', 'an .mkv is a file, not a stream');
+  assert.equal(byQuality['1080p']?.status, 'download');
+  assert.match(byQuality['1080p']?.note || '', /MKV/);
+  assert.equal(byQuality['1080p']?.streamUrl, null, 'nothing to proxy: the browser cannot decode it');
+  assert.equal(byQuality['720p']?.playback, 'stream', 'an .mp4 is still playable');
+  assert.equal(byQuality['none']?.playback, 'stream', 'and so is HLS');
+  assert.equal(stats.downloads, 1);
+  assert.equal(stats.playable ?? servers.filter((s) => s.playback === 'stream').length, 2);
+});
