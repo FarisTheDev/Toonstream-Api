@@ -364,6 +364,45 @@ function errorState(message, retryHash) {
     <button class="btn" onclick="location.hash='${esc(retryHash || location.hash || '#/')}';location.reload()">Try again</button>
   </div>`;
 }
+/* The API answers failures with `error`, and with `hint` when it has a next
+ * step. Three of those failures are worth naming, because each has a different
+ * thing to do about it — a rate limit clears itself, an unconfigured stream
+ * service never will, and the rest is a genuine error. */
+function apiFailure(err, { retryHash = '', extra = '' } = {}) {
+  const message = err?.message || 'The API did not answer.';
+  const hint = err?.body?.hint;
+  const retry = `<button class="btn" onclick="location.hash='${esc(retryHash || location.hash || '#/')}';location.reload()">Try again</button>`;
+
+  if (err?.status === 429 || /rate limit/i.test(message)) {
+    const seconds = /retry in (\d+)s/i.exec(message)?.[1];
+    return `<div class="state">
+      <h3>AniList is rate-limiting the API</h3>
+      <p>AniList allows about 30 requests a minute per IP, and building one season list costs
+      several. ${seconds ? `This clears in roughly ${esc(seconds)} seconds.` : 'This clears in about a minute.'}</p>
+      <p class="hint">A ceiling on AniList's side, not a missing feature — the same link works after a pause.</p>
+      ${retry}${extra}
+    </div>`;
+  }
+
+  if (err?.status === 400 && /no aiostreams configuration/i.test(message)) {
+    return `<div class="state">
+      <h3>No stream service configured</h3>
+      <p>This deployment has no <code>AIOSTREAMS_CONFIG</code>, so there is nothing to ask for a
+      stream. The API says so plainly instead of showing an empty player.</p>
+      <p class="hint">${esc(hint || 'Set AIOSTREAMS_CONFIG (and AIOSTREAMS_INSTANCE when it is not the default) and redeploy.')}</p>
+      <p class="hint">The Tooniboy players and the AnimeSalt Hindi catalogue do not use it, and work today.</p>
+      ${extra}
+    </div>`;
+  }
+
+  return `<div class="state crash">
+    <h3>Something went wrong</h3>
+    <p>${esc(message)}</p>
+    ${hint ? `<p class="hint">${esc(hint)}</p>` : ''}
+    ${retry}${extra}
+  </div>`;
+}
+
 function emptyState(title, message, action) {
   return `<div class="state">
     <h3>${esc(title)}</h3><p>${esc(message)}</p>
@@ -670,7 +709,7 @@ async function viewAnimeBrowse(params) {
       <button class="btn" type="submit">Search</button>
       ${q ? '<a class="mini ghost" href="#/anime" style="align-self:center">Clear</a>' : ''}
     </form>
-    ${error ? errorState(error.message || 'AniList did not answer.')
+    ${error ? apiFailure(error, { retryHash: location.hash })
       : items.length ? `<div class="grid">${items.map(animeCardMarkup).join('')}</div>`
       : `<div class="state"><h3>Nothing on AniList for that</h3>
           <p>Try the English title, or a shorter phrase.</p></div>`}
@@ -692,7 +731,21 @@ async function viewAnime(params) {
     <div><div class="sk" style="height:26px;width:55%"></div><div class="sk sk-line" style="width:90%"></div>
     <div class="sk sk-line" style="width:70%"></div></div></div></div>`;
 
-  const d = await api('/api/anime', anilist ? { anilist } : { slug });
+  let d;
+  try {
+    d = await api('/api/anime', anilist ? { anilist } : { slug });
+  } catch (err) {
+    // Without this the view sat on its skeleton forever: an unhandled rejection
+    // leaves the placeholder markup in place, which reads as "loading" not
+    // "failed".
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${apiFailure(err, {
+        retryHash: location.hash,
+        extra: `<a class="mini ghost" href="#/anime" style="margin-left:8px">Browse AniList</a>`,
+      })}
+    </section></div>`;
+    return;
+  }
   const seasons = d.seasons || [];
   const specials = d.specials || [];
   const active = seasons.find((s) => s.number === d.currentSeason) || seasons[0];
@@ -786,9 +839,17 @@ async function viewAnimeWatch(params) {
   try {
     d = await api('/api/anime', { anilist, episode });
   } catch (err) {
-    const hint = err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : '';
+    // What can still be watched is the useful part of this screen, so the
+    // failure arrives with doors rather than an apology.
+    const elsewhere = [
+      title ? `<a class="btn" href="#/hindi?title=${encodeURIComponent(title)}&season=1&episode=${esc(episode)}">Try AnimeSalt (Hindi) →</a>` : '',
+      title ? `<a class="mini ghost" style="margin-left:8px" href="#/search?q=${encodeURIComponent(title)}">Search Tooniboy</a>` : '',
+    ].filter(Boolean).join('');
     app.innerHTML = `<div class="wrap"><section class="section">${back}
-      ${errorState(err.message || 'Could not reach the stream service.')}${hint}</section></div>`;
+      ${apiFailure(err, {
+        retryHash: location.hash,
+        extra: `<div style="margin-top:14px">${elsewhere}</div>`,
+      })}</section></div>`;
     return;
   }
 
@@ -868,9 +929,60 @@ function hindiCardMarkup(item) {
     <h3>${esc(item.title || 'Untitled')}</h3><p>${esc(sub)}</p></a>`;
 }
 
+/**
+ * What to show when AnimeSalt does not carry the ask. The API cleans the title
+ * before matching (episode markers, macrons) and echoes the honest query back;
+ * its closest guess comes with a destination, so the near miss is the primary
+ * action and search is the fallback.
+ */
+function hindiMissMarkup(found, asked, { compact = false } = {}) {
+  const near = found?.nearMissHref
+    ? `<a class="btn" href="${esc(found.nearMissHref)}">Open “${esc(found.nearMiss)}” →</a>`
+    : '';
+  return `<p>AnimeSalt does not list “${esc(asked)}”.</p>
+    ${near ? `<p class="hint">Closest title it carries${found?.score != null ? ` (${esc(String(found.score))})` : ''}:</p>${near}` : ''}
+    ${(found?.candidates || []).length ? `<p class="hint">It does carry:
+      ${esc((found.candidates || []).slice(0, 5).join(', '))}</p>` : ''}
+    <a class="${near ? 'mini ghost' : 'btn'}"${near ? ' style="margin-left:8px"' : ''}
+      href="${esc(found?.href || '#/hindi')}">Search the Hindi catalogue</a>
+    ${compact ? '' : '<a class="mini ghost" style="margin-left:8px" href="#/hindi">Browse Hindi dubs</a>'}`;
+}
+
 /** #/hindi — the dub catalogue, searchable. */
 async function viewHindi(params) {
   const q = (params.get('search') || '').trim();
+  const wanted = (params.get('title') || '').trim();
+
+  /* A link carrying a title from another catalogue ("Naruto Shippūden 19x400")
+   * is answered by the API's translate mode: it matches the series, works out
+   * the episode slug and hands back an href. Without this, a deep link would
+   * land on the bare catalogue and the visitor would re-type what they just
+   * clicked. */
+  if (wanted && !q) {
+    const season = Math.floor(Number(params.get('season') || 0)) || undefined;
+    const episode = Math.floor(Number(params.get('episode') || 0)) || undefined;
+    app.innerHTML = `<div class="wrap"><section class="section">
+      <div class="section-head"><h2>Hindi</h2><span class="hint">matching “${esc(wanted)}”</span></div>
+      ${skeletonGrid(6)}</section></div>`;
+    try {
+      const found = await api('/api/hindi', { title: wanted, season, episode });
+      if (found?.episodeSlug) {
+        location.hash = found.href;
+        return;
+      }
+      app.innerHTML = `<div class="wrap"><section class="section">
+        <div class="section-head"><h2>Hindi</h2><span class="hint">“${esc(wanted)}” was not in it</span></div>
+        <div class="state">${hindiMissMarkup(found, found?.query || wanted)}</div>
+      </section></div>`;
+      return;
+    } catch (err) {
+      app.innerHTML = `<div class="wrap"><section class="section">
+        ${apiFailure(err, { retryHash: location.hash })}
+      </section></div>`;
+      return;
+    }
+  }
+
   app.innerHTML = `<div class="wrap"><section class="section">
     <div class="section-head"><h2>Hindi</h2><span class="hint">Hindi · Tamil · Telugu dubs, with players</span></div>
     ${skeletonGrid(12)}</section></div>`;
@@ -1613,10 +1725,21 @@ async function viewWatch(slug) {
       location.hash = `#/anime/watch?anilist=${esc(season.anilistId)}&ep=${esc(episodeNo)}`
         + `&title=${encodeURIComponent(season.title || tree.title || seriesTitle)}`;
     } catch (err) {
+      const unconfigured = /no aiostreams configuration/i.test(err.message || '');
+      const throttled = err.status === 429 || /rate limit/i.test(err.message || '');
       panel.innerHTML = `<p>${esc(err.message || 'AniList lookup failed.')}</p>
-        ${err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
-        <p class="hint">AIOStreams needs <code>AIOSTREAMS_CONFIG</code> on the API deployment.</p>
-        <a class="btn" href="#/anime">Browse AniList</a>`;
+        ${unconfigured ? '<p class="hint">This deployment has no <code>AIOSTREAMS_CONFIG</code>, so there is nothing to ask. '
+          + 'The Tooniboy players above and the AnimeSalt panel below both work without it.</p>'
+          : throttled ? '<p class="hint">AniList allows about 30 requests a minute per IP; this clears on its own.</p>'
+          : err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
+        <div style="margin-top:10px">
+          ${!unconfigured && !throttled ? '<a class="btn" href="#/anime">Browse AniList</a>' : ''}
+          <button class="mini ghost" id="aioRetry" type="button">Try again</button>
+          <a class="mini ghost" style="margin-left:8px" href="#/hindi?search=${encodeURIComponent(seriesTitle)}">Search Hindi instead</a>
+        </div>`;
+      document.getElementById('aioRetry')?.addEventListener('click', () => {
+        document.getElementById('aioFind')?.click();
+      });
     }
   });
 
@@ -1638,20 +1761,7 @@ async function viewWatch(slug) {
         location.hash = found.href;
         return;
       }
-      // The API cleans the title before matching (episode markers, macrons), so
-      // what it echoes back is the honest query — and its closest guess is a
-      // destination, not just a name.
-      const asked = found?.query || seriesTitle;
-      const near = found?.nearMissHref
-        ? `<a class="btn" href="${esc(found.nearMissHref)}">Open “${esc(found.nearMiss)}” →</a>`
-        : '';
-      panel.innerHTML = `<p>AnimeSalt does not list “${esc(asked)}”.</p>
-        ${near ? `<p class="hint">Closest title it carries${found.score != null ? ` (${esc(String(found.score))})` : ''}:</p>${near}` : ''}
-        ${(found?.candidates || []).length ? `<p class="hint">It does carry:
-          ${esc((found.candidates || []).slice(0, 5).join(', '))}</p>` : ''}
-        <a class="${near ? 'mini ghost' : 'btn'}"${near ? ' style="margin-left:8px"' : ''}
-          href="${esc(found?.href || '#/hindi')}">Search the Hindi catalogue</a>
-        <a class="mini ghost" style="margin-left:8px" href="#/hindi">Browse Hindi dubs</a>`;
+      panel.innerHTML = hindiMissMarkup(found, found?.query || seriesTitle);
     } catch (err) {
       panel.innerHTML = `<p>${esc(err.message || 'AnimeSalt lookup failed.')}</p>
         ${err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
