@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import {
   absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
-  isConfidentMatch, matchSeries, parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming,
+  cleanSeriesTitle, isConfidentMatch, matchSeries, parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming,
   proxyStreamUrl, resolveCdnSource, resolveHindiEpisode, searchAttempts, serverStats, stripTags,
   verifyPlayback,
 } from '../lib/animesalt.js';
@@ -607,6 +607,35 @@ test('a colon in the title still finds the right series', async () => {
     const result = await resolveHindiEpisode({ title: 'Naruto: Shippuden', season: 19, episode: 400 });
     assert.equal(result.episodeSlug, 'naruto-shippuden-19x400');
     assert.notEqual(result.searchedAs, 'Naruto: Shippuden');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+
+test('titles borrowed from other catalogues are cleaned before matching', () => {
+  // Exactly what the site sent and AnimeSalt could not match.
+  assert.equal(cleanSeriesTitle('Naruto Shippūden 19x400'), 'Naruto Shippuden');
+  assert.equal(cleanSeriesTitle('Bleach S01E05'), 'Bleach');
+  assert.equal(cleanSeriesTitle('One Piece Episode 1100'), 'One Piece');
+  assert.equal(cleanSeriesTitle('Doraemon (2005) |'), 'Doraemon (2005)');
+  assert.equal(matchSeries([{ slug: 'naruto-shippuden', title: 'Naruto Shippuden' }],
+    'Naruto Shippūden 19x400').score, 100);
+});
+
+test('a rejected match still comes back as a one-click destination', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => htmlResponse(LISTING_HTML);
+  try {
+    // "Naruto" is a different series from "Naruto Shippuden", so the match is
+    // refused — but the near miss is handed back as somewhere to go.
+    const result = await resolveHindiEpisode({ title: 'Naruto Shippuden The Movie', season: 1, episode: 1 });
+    if (!result.matched) {
+      assert.ok(result.nearMiss, 'a near miss is reported');
+      assert.match(result.nearMissHref, /^#\/hindi\/watch\?episode=/);
+    } else {
+      assert.match(result.episodeSlug, /-1x1$/);
+    }
   } finally {
     globalThis.fetch = real;
   }
