@@ -988,6 +988,13 @@ No key is needed. Two optional variables, names only (see `.env.example`):
 | `ANIMESALT_BASE` | sites in this space rotate domains; the host is configuration |
 | `ANIMESALT_PROXY` | a Cloudflare Worker to use if this deployment's IP gets a bot-fight challenge |
 
+**Every Tooniboy page hands off to it**, so anime playback is not Tooniboy-only:
+a series page links to `#/hindi?slug=<slug>`, and an episode page grows an
+**AnimeSalt · Hindi dub** panel that asks `/api/hindi?title=&season=&episode=` to
+translate that exact episode into the Hindi catalogue — reporting the match
+instead of guessing, and falling back to a search when there is none. The
+AIOStreams player offers the Hindi search too.
+
 In the frontend, **Hindi** in the nav (`#/hindi`) is the dub catalogue with a
 search box, `#/hindi?slug=<series>&season=<n>` is the season + episode view, and
 `#/hindi/watch?episode=<slug-SxE>` plays it in the same player as everything

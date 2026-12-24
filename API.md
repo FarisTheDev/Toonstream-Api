@@ -48,6 +48,7 @@ upstream page with browser-like headers, parses the HTML, and returns JSON.
   - [Hindi dubs (AnimeSalt)](#hindi-dubs-animesalt)
     - [`GET /api/hindi?search=` / `?popular=1`](#get--apihindi-grid) — the dub catalogue
     - [`GET /api/hindi?slug=&season=`](#get--apihindi-series) — seasons + episodes
+    - [`GET /api/hindi?title=&season=&episode=`](#get--apihindi-other) — another catalogue's episode → this one
     - [`GET /api/hindi?episode=`](#get--apihindi-episode) — resolved playback
   - [Page chrome & utilities](#page-chrome--utilities)
     - [`GET /api/scrape`](#get--apiscrape) — menu/footer/schedule…
@@ -1277,6 +1278,38 @@ curl "https://<your-host>/api/hindi?search=naruto&page=1"
   "stats": { "count": 1, "source": "animesalt" }
 }
 ```
+
+### `GET /api/hindi?title=&season=&episode=` (translate) <a id="get--apihindi-other"></a>
+
+Another catalogue's episode → the AnimeSalt episode that carries it. The two
+sites name things differently often enough that swapping the slug blindly would
+be wrong, so the match is made and scored here, and a miss is an answer rather
+than an error (always `200`).
+
+```bash
+curl "https://<your-host>/api/hindi?title=Naruto%3A%20Shippuden&season=19&episode=400"
+# → { "matched": …, "episodeSlug": "naruto-shippuden-19x400",
+#     "href": "#/hindi/watch?episode=naruto-shippuden-19x400", "score": 100 }
+```
+
+When nothing matches:
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "matched": false,
+    "query": "Some Other Show",
+    "candidates": ["Naruto Shippuden", "Naruto", "Bleach"],
+    "href": "#/hindi?search=Some%20Other%20Show"
+  },
+  "stats": { "matched": 0, "source": "animesalt" }
+}
+```
+
+`score` is 100 for a normalised title match, 70 for a prefix match, and a token
+overlap below that; under 40 the match is rejected. `stats.matched` mirrors
+`data.episodeSlug`.
 
 ### `GET /api/hindi?slug=&season=` (series) <a id="get--apihindi-series"></a>
 

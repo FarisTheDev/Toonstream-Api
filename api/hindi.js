@@ -22,8 +22,8 @@ export const config = { runtime: 'edge' };
 
 import { json, guardMethod } from '../lib/helper.js';
 import {
-  episodeAnimeSalt, popularAnimeSalt, searchAnimeSalt, seriesAnimeSalt, serverStats,
-  probeFraming, verifyPlayback,
+  episodeAnimeSalt, popularAnimeSalt, resolveHindiEpisode, searchAnimeSalt, seriesAnimeSalt,
+  serverStats, probeFraming, verifyPlayback,
 } from '../lib/animesalt.js';
 
 function noStore(data, status = 200) {
@@ -46,6 +46,7 @@ export default async function handler(request) {
   const slug = (searchParams.get('slug') || '').trim();
   const episode = (searchParams.get('episode') || '').trim();
   const popular = searchParams.get('popular');
+  const title = (searchParams.get('title') || '').trim();
   const page = Math.max(1, Math.floor(Number(searchParams.get('page') || 1)) || 1);
 
   try {
@@ -58,6 +59,23 @@ export default async function handler(request) {
         success: true,
         data: { items: result.items, mode: search ? 'search' : 'popular', query: search || null, page: result.page || page },
         stats: { count: result.items.length, source: 'animesalt' },
+      });
+    }
+
+    /* --------------------- another catalogue → this one --------------------- */
+    // "This Tooniboy episode, but on AnimeSalt": title → series → <slug>-<s>x<e>.
+    // Always 200 — an unmatched title is an answer (with candidates), not a
+    // failure, and the site renders the difference.
+    if (title && !slug) {
+      const result = await resolveHindiEpisode({
+        title,
+        season: searchParams.get('season'),
+        episode: searchParams.get('episode'),
+      });
+      return json({
+        success: true,
+        data: result,
+        stats: { matched: result.episodeSlug ? 1 : 0, source: 'animesalt' },
       });
     }
 
@@ -87,6 +105,13 @@ export default async function handler(request) {
 
     /* ------------------------------- playback ------------------------------ */
     if (episode) {
+      if (!/\d+x\d+/i.test(episode)) {
+        return json({
+          success: false,
+          error: 'That is not an episode slug.',
+          hint: 'Use ?episode=<series>-<season>x<episode> (e.g. naruto-shippuden-19x400), or ?title=&season=&episode=3 to resolve one by title.',
+        }, 400);
+      }
       const result = await episodeAnimeSalt(episode, {
         proxyBase: origin,
         debug: searchParams.get('debug') === '1',
