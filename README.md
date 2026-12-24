@@ -1014,6 +1014,14 @@ own words. The Anime tree used to be awaited with no `catch` at all, which left
 its skeleton shimmering forever — indistinguishable from loading. `npm run verify:hindi` answers the only question that matters before
 trusting it in production: *can this machine resolve and fetch the manifest?*
 
+### Pointing playback at your own AIOStreams
+
+Public instances decide which stream types they allow — the ElfHosted one
+disables plain `http`, which is the only kind a browser plays without a debrid
+account. `docs/self-host-aiostreams.md` is the runbook for running it on a VPS
+instead: install, expose it, prove it with `curl`, then set `AIOSTREAMS_CONFIG`
+and `AIOSTREAMS_INSTANCE`.
+
 ### Verifying that players actually *play*
 
 The smoke check proves the API resolves servers. It cannot prove a person sees
