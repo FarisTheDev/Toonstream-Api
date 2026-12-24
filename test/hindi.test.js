@@ -14,8 +14,9 @@ import assert from 'node:assert/strict';
 import {
   absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
-  matchSeries, parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming,
-  proxyStreamUrl, resolveCdnSource, resolveHindiEpisode, serverStats, stripTags, verifyPlayback,
+  isConfidentMatch, matchSeries, parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming,
+  proxyStreamUrl, resolveCdnSource, resolveHindiEpisode, searchAttempts, serverStats, stripTags,
+  verifyPlayback,
 } from '../lib/animesalt.js';
 
 /* --------------------------------- helpers -------------------------------- */
@@ -571,6 +572,41 @@ test('GET /api/hindi?title= resolves an episode and says so in stats', async () 
     assert.equal(body.success, true);
     assert.equal(body.data.episodeSlug, 'naruto-shippuden-19x400');
     assert.equal(body.stats.matched, 1);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+
+test('a literal WordPress search is loosened step by step', () => {
+  assert.deepEqual(searchAttempts('Naruto: Shippuden'), ['Naruto: Shippuden', 'Naruto Shippuden', 'Naruto']);
+  assert.deepEqual(searchAttempts('Bleach'), ['Bleach']);
+  assert.deepEqual(searchAttempts(''), []);
+  assert.ok(searchAttempts('One-Punch Man Season 2').includes('One-Punch Man'));
+});
+
+test('a shorter, more general series is never accepted for a specific title', () => {
+  // Searching "Naruto" returned only "Naruto" while we asked for Shippuden.
+  const loose = { card: { slug: 'naruto', title: 'Naruto' }, score: 70 };
+  assert.equal(isConfidentMatch(loose, 'Naruto: Shippuden'), false);
+  // The other direction is a fair guess.
+  assert.equal(isConfidentMatch({ card: { slug: 'n', title: 'Naruto Shippuden' }, score: 70 }, 'Naruto'), true);
+  // And an exact match is always accepted.
+  assert.equal(isConfidentMatch({ card: { slug: 'x', title: 'Bleach' }, score: 100 }, 'Bleach'), true);
+});
+
+test('a colon in the title still finds the right series', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    // Literal "Naruto: Shippuden" finds nothing; the loosened form finds it.
+    if (target.includes('s=Naruto') && !target.includes('%3A')) return htmlResponse(LISTING_HTML);
+    return htmlResponse('<html><body>nothing</body></html>');
+  };
+  try {
+    const result = await resolveHindiEpisode({ title: 'Naruto: Shippuden', season: 19, episode: 400 });
+    assert.equal(result.episodeSlug, 'naruto-shippuden-19x400');
+    assert.notEqual(result.searchedAs, 'Naruto: Shippuden');
   } finally {
     globalThis.fetch = real;
   }
