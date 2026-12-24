@@ -1638,10 +1638,19 @@ async function viewWatch(slug) {
         location.hash = found.href;
         return;
       }
-      panel.innerHTML = `<p>AnimeSalt does not list “${esc(seriesTitle)}”.</p>
-        ${(found?.candidates || []).length ? `<p class="hint">What it does list:
+      // The API cleans the title before matching (episode markers, macrons), so
+      // what it echoes back is the honest query — and its closest guess is a
+      // destination, not just a name.
+      const asked = found?.query || seriesTitle;
+      const near = found?.nearMissHref
+        ? `<a class="btn" href="${esc(found.nearMissHref)}">Open “${esc(found.nearMiss)}” →</a>`
+        : '';
+      panel.innerHTML = `<p>AnimeSalt does not list “${esc(asked)}”.</p>
+        ${near ? `<p class="hint">Closest title it carries${found.score != null ? ` (${esc(String(found.score))})` : ''}:</p>${near}` : ''}
+        ${(found?.candidates || []).length ? `<p class="hint">It does carry:
           ${esc((found.candidates || []).slice(0, 5).join(', '))}</p>` : ''}
-        <a class="btn" href="${esc(found?.href || '#/hindi')}">Search the Hindi catalogue</a>
+        <a class="${near ? 'mini ghost' : 'btn'}"${near ? ' style="margin-left:8px"' : ''}
+          href="${esc(found?.href || '#/hindi')}">Search the Hindi catalogue</a>
         <a class="mini ghost" style="margin-left:8px" href="#/hindi">Browse Hindi dubs</a>`;
     } catch (err) {
       panel.innerHTML = `<p>${esc(err.message || 'AnimeSalt lookup failed.')}</p>
