@@ -45,6 +45,10 @@ upstream page with browser-like headers, parses the HTML, and returns JSON.
   - [Anime (AniList + AIOStreams)](#anime-anilist--aiostreams)
     - [`GET /api/anime`](#get--apianime) — TMDB-shaped seasons from AniList
     - [`GET /api/anime?anilist=&episode=`](#get--apianime-streams) — playable servers
+  - [Hindi dubs (AnimeSalt)](#hindi-dubs-animesalt)
+    - [`GET /api/hindi?search=` / `?popular=1`](#get--apihindi-grid) — the dub catalogue
+    - [`GET /api/hindi?slug=&season=`](#get--apihindi-series) — seasons + episodes
+    - [`GET /api/hindi?episode=`](#get--apihindi-episode) — resolved playback
   - [Page chrome & utilities](#page-chrome--utilities)
     - [`GET /api/scrape`](#get--apiscrape) — menu/footer/schedule…
     - [`GET /api/extra`](#get--apiextra) — extended chrome (logo/copyright…)
@@ -1221,6 +1225,164 @@ turns those into direct links.
 
 `GET /api/anime?anilist=20&episodes=1` returns the season's episode ids without
 any playback lookup.
+
+## Hindi dubs (AnimeSalt)
+
+`animesalt.cx` carries a Hindi / Tamil / Telugu dub catalogue with real player
+hosts — the only Hindi source found so far that answers a datacenter **and**
+hands out something mountable. It runs the ToroFilm WordPress theme, so it gets
+its own routes instead of pretending to be a Tooniboy page.
+
+Two properties shape every answer below:
+
+- **Playback URLs are signed and IP-bound.** The CDN signs the manifest against
+  the caller's `remote_addr` (`?md5=…&expires=…`), so a URL fetched by the API is
+  only usable by the API. Every resolved source therefore comes back as a
+  `/api/stream?url=…` URL — use it verbatim, and do not expect the raw manifest
+  to work in a browser.
+- **Nothing here is cacheable.** Responses that contain a resolved source are
+  `Cache-Control: no-store`; a cached signed URL is a broken URL for the next
+  visitor.
+
+The multi-language player on each episode page lists its Hindi/Tamil/Telugu
+tracks as base64 JSON whose links sit behind a URL shortener. They are reported
+(`status: "gated"`, with their languages) and never advertised as playable.
+
+### `GET /api/hindi` (grid) <a id="get--apihindi-grid"></a>
+
+```bash
+curl "https://<your-host>/api/hindi?popular=1"
+curl "https://<your-host>/api/hindi?search=naruto&page=1"
+```
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "mode": "popular",                       // "popular" | "search"
+    "query": null,
+    "page": 1,
+    "items": [
+      {
+        "slug": "naruto-shippuden",
+        "title": "Naruto Shippuden",
+        "href": "#/hindi?slug=naruto-shippuden",
+        "url": "https://animesalt.cx/series/naruto-shippuden/",
+        "image": "https://image.tmdb.org/t/p/w500/…jpg",
+        "year": 2007,
+        "source": "animesalt"
+      }
+    ]
+  },
+  "stats": { "count": 1, "source": "animesalt" }
+}
+```
+
+### `GET /api/hindi?slug=&season=` (series) <a id="get--apihindi-series"></a>
+
+```bash
+curl "https://<your-host>/api/hindi?slug=naruto-shippuden"
+curl "https://<your-host>/api/hindi?slug=naruto-shippuden&season=19"
+```
+
+The series page itself only carries the first season; every other season is one
+`admin-ajax.php` POST away (`action=action_select_season`), which this route does
+for you.
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "slug": "naruto-shippuden",
+    "title": "Naruto Shippuden",
+    "poster": "https://image.tmdb.org/t/p/w342/…jpg",
+    "overview": "Two and a half years after leaving the village…",
+    "year": 2007,
+    "languages": ["Hindi", "Tamil", "Telugu"],
+    "genres": ["Action"],
+    "season": 19,
+    "seasons": [
+      { "number": 1,  "href": "#/hindi?slug=naruto-shippuden&season=1" },
+      { "number": 19, "href": "#/hindi?slug=naruto-shippuden&season=19" }
+    ],
+    "episodes": [
+      {
+        "number": 400,
+        "title": "As a Taijutsu User",
+        "image": "https://img.animesalt.cx/images/12032/400.webp",
+        "slug": "naruto-shippuden-19x400",
+        "season": 19,
+        "href": "#/hindi/watch?episode=naruto-shippuden-19x400"
+      }
+    ]
+  },
+  "stats": { "seasonCount": 22, "episodeCount": 21, "languages": ["Hindi", "Tamil", "Telugu"], "source": "animesalt" }
+}
+```
+
+### `GET /api/hindi?episode=` (playback) <a id="get--apihindi-episode"></a>
+
+```bash
+curl "https://<your-host>/api/hindi?episode=naruto-shippuden-19x400"
+```
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "id": "naruto-shippuden-19x400",
+    "seriesSlug": "naruto-shippuden",
+    "season": 19,
+    "episode": 400,
+    "embeds": 2,
+    "summary": "1 of 2 source(s) resolved to direct video",
+    "tracks": [{ "language": "Hindi", "link": "https://short.icu/…", "gated": true }],
+    "servers": [
+      {
+        "name": "ravok.buzz",
+        "src": "https://ravok.buzz/video/9f2c1ab34de5f607",
+        "status": "direct",                  // direct | iframe | no-media | gated | unreachable
+        "playback": "stream",                // stream | iframe | null
+        "streamUrl": "https://<your-host>/api/stream?url=<manifest>&referer=<embed>",
+        "hls": true,
+        "signed": true,                      // the manifest carries md5+expires
+        "languages": ["Hindi", "Tamil"],
+        "note": null
+      },
+      {
+        "name": "multi-lang-plyr",
+        "src": null,                          // nothing to mount: every track is gated
+        "pageUrl": "https://animesalt.cx/episode/naruto-shippuden-19x400/",
+        "status": "gated",
+        "playback": null,
+        "streamUrl": null,
+        "languages": ["Hindi", "Tamil"],
+        "note": "Language tracks sit behind a URL shortener"
+      }
+    ]
+  },
+  "stats": { "total": 2, "playable": 1, "gated": 1, "unreachable": 0, "source": "animesalt" }
+}
+```
+
+`status` follows the same evidence rule as `/api/episode`: `no-media` is the
+host's own answer (it named no source), while `unreachable` describes the machine
+that checked and never condemns a host.
+
+### Cloudflare
+
+AnimeSalt sits behind Cloudflare's bot fight on its HTML pages. Residential IPs
+pass; datacenter ranges (Vercel, Lambda) may get a challenge, which this route
+reports as **502** with `kind: "challenge"` and a `hint`. Fix it by pointing
+`ANIMESALT_PROXY` at a Cloudflare Worker that forwards to `ANIMESALT_BASE` —
+Workers are never challenged, because they run inside Cloudflare. Both
+`https://worker.dev` (path-preserving) and `https://worker.dev/?url={url}`
+gateway styles are supported. The CDN is a separate host and is not challenged.
+
+```bash
+npm run verify:hindi                     # can THIS machine play AnimeSalt?
+node scripts/verify-hindi.mjs naruto-shippuden-1x1
+```
 
 ## Errors
 

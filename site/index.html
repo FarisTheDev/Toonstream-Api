@@ -227,6 +227,7 @@
       <a href="#/series" data-nav="series">Series</a>
       <a href="#/movies" data-nav="movies">Movies</a>
       <a href="#/anime" data-nav="anime">Anime</a>
+      <a href="#/hindi" data-nav="hindi">Hindi</a>
       <a href="#/browse" data-nav="browse">Browse</a>
       <a href="#/schedule" data-nav="schedule">Schedule</a>
     </nav>
@@ -843,6 +844,206 @@ async function viewAnimeWatch(params) {
 function startIndexFor(servers) {
   const index = servers.findIndex(canEmbed);
   return index < 0 ? 0 : index;
+}
+
+/* ------------------------------- hindi view ------------------------------ */
+/* AnimeSalt: the Hindi/Tamil/Telugu dub catalogue — the one Hindi source that
+ * answers a datacenter and hands out real players.
+ *
+ * Its playback is different from every other source here: the CDN manifest is
+ * signed against the IP of whoever asked for it, so the API resolves it once
+ * and hands back a /api/stream URL. That URL must be used verbatim — swapping
+ * it for the raw manifest gives every visitor a 403. */
+
+const hindiHash = (slug, season) => `#/hindi?slug=${encodeURIComponent(slug)}${season ? `&season=${season}` : ''}`;
+
+function hindiCardMarkup(item) {
+  const langs = (item.languages || []).filter(Boolean);
+  const badge = langs.includes('Hindi') ? 'Hindi' : (langs[0] || 'Dub');
+  const sub = [item.year || null, langs.join(' · ')].filter(Boolean).join(' · ');
+  return `<a class="card" href="${esc(item.href || hindiHash(item.slug))}">
+    ${poster(item.title, item.image, { badge })}
+    <h3>${esc(item.title || 'Untitled')}</h3><p>${esc(sub)}</p></a>`;
+}
+
+/** #/hindi — the dub catalogue, searchable. */
+async function viewHindi(params) {
+  const q = (params.get('search') || '').trim();
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head"><h2>Hindi</h2><span class="hint">Hindi · Tamil · Telugu dubs, with players</span></div>
+    ${skeletonGrid(12)}</section></div>`;
+
+  let items = [];
+  let error = null;
+  try {
+    const d = await api('/api/hindi', q ? { search: q } : { popular: 1 });
+    items = d.items || [];
+  } catch (err) {
+    error = err;
+  }
+
+  const hint = error?.body?.hint ? `<p class="hint">${esc(error.body.hint)}</p>` : '';
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head">
+      <h2>${q ? `AnimeSalt · “${esc(q)}”` : 'Most-watched dubs'}</h2>
+      <span class="hint">${items.length} title${items.length === 1 ? '' : 's'} · Hindi/Tamil/Telugu audio</span>
+    </div>
+    <form id="hindiSearch" style="display:flex;gap:8px;margin:0 0 18px;flex-wrap:wrap">
+      <input name="q" type="search" value="${esc(q)}" placeholder="Search the Hindi dub catalogue…"
+        aria-label="Search Hindi dub anime"
+        style="flex:1;min-width:220px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:inherit;font:inherit">
+      <button class="btn" type="submit">Search</button>
+      ${q ? '<a class="mini ghost" href="#/hindi" style="align-self:center">Clear</a>' : ''}
+    </form>
+    ${error ? errorState(error.message || 'The Hindi source did not answer.') + hint
+      : items.length ? `<div class="grid">${items.map(hindiCardMarkup).join('')}</div>`
+      : `<div class="state"><h3>Nothing in the dub catalogue for that</h3>
+          <p>AnimeSalt indexes Hindi dubs by English title — try a shorter phrase.</p></div>`}
+  </section></div>`;
+
+  document.getElementById('hindiSearch')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const value = new FormData(ev.currentTarget).get('q')?.toString().trim() || '';
+    location.hash = value ? `#/hindi?search=${encodeURIComponent(value)}` : '#/hindi';
+  });
+}
+
+/** #/hindi?slug=&season= — seasons and the episode grid for one of them. */
+async function viewHindiSeries(params) {
+  const slug = (params.get('slug') || '').trim();
+  const season = Math.floor(Number(params.get('season') || 0)) || undefined;
+  if (!slug) return viewNotFound();
+
+  app.innerHTML = `<div class="wrap"><div class="detail"><div class="sk sk-card"></div>
+    <div><div class="sk" style="height:26px;width:55%"></div><div class="sk sk-line" style="width:90%"></div>
+    <div class="sk sk-line" style="width:70%"></div></div></div></div>`;
+
+  let d;
+  try {
+    d = await api('/api/hindi', season ? { slug, season } : { slug });
+  } catch (err) {
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${errorState(err.message || 'That series is not on AnimeSalt.')}</section></div>`;
+    return;
+  }
+
+  const episodes = d.episodes || [];
+  const seasons = d.seasons || [];
+  const langs = (d.languages || []).filter(Boolean);
+  const meta = [
+    langs.length ? `<span><b>${esc(langs.join(' · '))}</b> audio</span>` : '',
+    d.year ? `<span>${esc(d.year)}</span>` : '',
+    seasons.length ? `<span>${seasons.length} season${seasons.length === 1 ? '' : 's'}</span>` : '',
+    episodes.length ? `<span>${episodes.length} episode${episodes.length === 1 ? '' : 's'} in this season</span>` : '',
+  ].filter(Boolean).join('');
+
+  app.innerHTML = `<div class="wrap">
+    <section class="section"><div class="detail">
+      <div class="poster-box">${poster(d.title, d.poster, { badge: 'AnimeSalt' })}</div>
+      <div>
+        <h1 style="margin:0 0 10px">${esc(d.title || slug)}</h1>
+        <div class="meta">${meta}</div>
+        ${d.overview ? `<p class="overview">${esc(d.overview)}</p>` : ''}
+        <p class="hint">Dubs come from AnimeSalt. Playback is resolved by this API and proxied,
+          so it works even where the CDN itself is blocked.</p>
+      </div>
+    </div></section>
+
+    <section class="section">
+      <div class="section-head"><h2>Seasons</h2>
+        <span class="hint">${seasons.length ? `Showing season ${esc(d.season)}` : 'No season list'}</span></div>
+      <div class="tabs" id="hindiSeasons">
+        ${seasons.map((s) => `<a class="mini ${s.number === d.season ? 'active' : 'ghost'}"
+            href="${hindiHash(slug, s.number)}">Season ${esc(s.number)}</a>`).join('')}
+      </div>
+    </section>
+
+    <section class="section" style="padding-top:0">
+      <div class="section-head"><h2>Episodes</h2><span class="hint">${episodes.length}</span></div>
+      ${episodes.length ? `<div class="eps">${episodes.map((e) => `
+        <a class="ep" href="${esc(e.href)}">
+          <span class="num">${esc(e.number)}</span>
+          <span class="ttl">${esc(e.title || `Episode ${e.number}`)}</span>
+        </a>`).join('')}</div>`
+      : `<div class="state"><h3>No episodes listed for this season</h3>
+          <p>AnimeSalt publishes seasons as separate post chunks — try another season.</p></div>`}
+    </section>
+  </div>`;
+}
+
+/** #/hindi/watch?episode=<slug-SxE> — the player, on the API's resolved streams. */
+async function viewHindiWatch(params) {
+  const episodeSlug = (params.get('episode') || '').trim();
+  if (!episodeSlug) return viewNotFound();
+
+  app.innerHTML = `<div class="wrap"><div class="section"><div class="section-head">
+      <h2>Loading episode…</h2></div>
+      <div class="player-shell"><div class="sk" style="width:100%;height:100%"></div></div></div></div>`;
+
+  let d;
+  try {
+    // ttl: 0 — the answer carries a signed, expiring stream URL; caching it
+    // would hand a stale link to the player on the next visit.
+    d = await api('/api/hindi', { episode: episodeSlug }, { ttl: 0 });
+  } catch (err) {
+    const hint = err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : '';
+    app.innerHTML = `<div class="wrap"><section class="section">
+      ${errorState(err.message || 'Could not resolve this episode.')}${hint}</section></div>`;
+    return;
+  }
+
+  const back = `<div class="section" style="padding-top:0">
+    <a class="mini ghost" href="${hindiHash(d.seriesSlug, d.season)}">← Season ${esc(d.season)}</a></div>`;
+  const servers = rankServers(d.servers || []);
+  const playable = servers.filter(canEmbed);
+  const languages = [...new Set(servers.flatMap((s) => s.languages || []))].filter(Boolean);
+
+  const step = (delta) => {
+    const next = d.episode + delta;
+    return next < 1 ? '' : `<a class="mini ghost" href="#/hindi/watch?episode=${encodeURIComponent(`${d.seriesSlug}-${d.season}x${next}`)}">Episode ${esc(next)} ${delta > 0 ? '→' : '←'}</a>`;
+  };
+
+  if (!playable.length) {
+    app.innerHTML = `<div class="wrap"><section class="section">${back}
+      <div class="state"><h3>Nothing to play for this episode</h3>
+        <p>${esc(d.summary || 'AnimeSalt listed no source this API could resolve.')}</p>
+        ${languages.length ? `<p class="hint">Language tracks advertised: ${esc(languages.join(', '))} —
+          those sit behind a URL shortener on the source site, so they are not playable here.</p>` : ''}
+        <a class="btn" href="${hindiHash(d.seriesSlug, d.season)}">← Back to the episode list</a>
+      </div></section></div>`;
+    return;
+  }
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    ${back}
+    <div class="section-head">
+      <h2>Season ${esc(d.season)} · Episode ${esc(d.episode)}</h2>
+      <span class="hint">${servers.length} source(s)${languages.length ? ` · ${esc(languages.join(' / '))}` : ''}</span>
+    </div>
+    <div class="player-host" id="playerHost"></div>
+    <div class="nav-eps" style="margin-top:16px">${step(-1)}${step(1)}</div>
+    ${serverBarMarkup(servers, servers[startIndexFor(servers)])}
+    ${servers.some((s) => s.status === 'gated') ? `<p class="hint">The Hindi/Tamil tracks on AnimeSalt live behind a
+      link shortener; the rows above are the CDN mirrors, which carry the multi-audio file.</p>` : ''}
+  </section></div>`;
+
+  const player = createPlayer({
+    servers,
+    box: document.getElementById('playerHost'),
+    startIndex: startIndexFor(servers),
+    onExhausted: () => {
+      const host = document.getElementById('playerHost');
+      if (!host) return;
+      host.querySelector('.player-broken')?.remove();
+      host.insertAdjacentHTML('beforeend', `<div class="state player-broken">
+        <h3>Every source failed</h3>
+        <p>AnimeSalt's CDN answered, but no stream played here. The manifests are signed per
+        request, so this usually means the signature expired mid-play — reload to get a fresh one.</p>
+        <a class="btn" href="${hindiHash(d.seriesSlug, d.season)}">← Pick another episode</a></div>`);
+    },
+  });
+  wireServerBar((i) => player.select(i));
 }
 
 /* ------------------------------ player engine ---------------------------- */
@@ -1502,7 +1703,7 @@ function parseHash() {
   return { segs, params: new URLSearchParams(queryPart || '') };
 }
 
-const NAV_MAP = { '': 'home', series: 'series', movies: 'movies', anime: 'anime', browse: 'browse', schedule: 'schedule' };
+const NAV_MAP = { '': 'home', series: 'series', movies: 'movies', anime: 'anime', hindi: 'hindi', browse: 'browse', schedule: 'schedule' };
 
 async function route() {
   const { segs, params } = parseHash();
@@ -1538,6 +1739,10 @@ async function route() {
       case 'anime':
         if (second === 'watch') return await viewAnimeWatch(params);
         return await viewAnime(params);
+      case 'hindi':
+        if (second === 'watch') return await viewHindiWatch(params);
+        if (params.get('slug')) return await viewHindiSeries(params);
+        return await viewHindi(params);
       case 'category': return await viewCategory(segs.slice(1).join('/') || 'anime', page);
       case 'cast': return await viewCast(second, page);
       default: return viewNotFound();

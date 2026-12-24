@@ -11,6 +11,7 @@
     "serve":  "node scripts/serve.mjs",
     "smoke":  "node scripts/smoke.mjs",
     "verify:players": "node scripts/verify-players.mjs",
+    "verify:hindi":   "node scripts/verify-hindi.mjs",
     "deploy:prod": "vercel --prod"
   },
   "engines": {

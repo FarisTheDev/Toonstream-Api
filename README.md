@@ -957,6 +957,43 @@ nav item: every Tooniboy series page links to **Seasons & episodes (AniList)**,
 and every Tooniboy episode page has an **AIOStreams sources** panel that resolves
 that exact `series-SxE` slug to an AniList season + episode and jumps there.
 
+### Hindi dubs, with a player that actually resolves
+
+AniList tells you a Hindi dub exists; it cannot play one. `GET /api/hindi` is a
+second, independent source for the dub catalogue itself — `animesalt.cx`, which
+runs the ToroFilm WordPress theme and lists Hindi/Tamil/Telugu audio per season.
+
+```bash
+curl "http://localhost:3000/api/hindi?popular=1"                       # dub catalogue
+curl "http://localhost:3000/api/hindi?search=naruto"                   # search it
+curl "http://localhost:3000/api/hindi?slug=naruto-shippuden&season=19" # seasons + episodes
+curl "http://localhost:3000/api/hindi?episode=naruto-shippuden-19x400" # resolved servers
+```
+
+This source behaves differently from Tooniboy in two ways that matter:
+
+- **Its manifests are signed against the caller's IP** (`?md5=…&expires=…` on the
+  CDN). A URL fetched by the API only works for the API, so every resolved
+  source is returned as a `/api/stream?url=…` proxy URL and must be used
+  verbatim. It also means the proxy, not the visitor, is what has to be able to
+  reach the CDN — a visitor whose ISP resets the CDN still gets video.
+- **Its Hindi/Tamil/Telugu tracks are shortener-gated** on the source site. They
+  are reported as `status: "gated"` with their languages (demoted, never hidden)
+  instead of being dressed up as playable.
+
+No key is needed. Two optional variables, names only (see `.env.example`):
+
+| Variable | Why |
+|---|---|
+| `ANIMESALT_BASE` | sites in this space rotate domains; the host is configuration |
+| `ANIMESALT_PROXY` | a Cloudflare Worker to use if this deployment's IP gets a bot-fight challenge |
+
+In the frontend, **Hindi** in the nav (`#/hindi`) is the dub catalogue with a
+search box, `#/hindi?slug=<series>&season=<n>` is the season + episode view, and
+`#/hindi/watch?episode=<slug-SxE>` plays it in the same player as everything
+else. `npm run verify:hindi` answers the only question that matters before
+trusting it in production: *can this machine resolve and fetch the manifest?*
+
 ### Verifying that players actually *play*
 
 The smoke check proves the API resolves servers. It cannot prove a person sees

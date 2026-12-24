@@ -34,7 +34,7 @@ const STALE_MS = 60 * 60 * 1000; // keep serving stale if upstream is unhappy
 // become an open proxy.
 const ALLOWED = [
   /^\/home$/,
-  /^\/api\/(?:anime|search|series|episode|catalog|category|letter|cast|movies|s_movies)$/,
+  /^\/api\/(?:anime|hindi|search|series|episode|catalog|category|letter|cast|movies|s_movies)$/,
 ];
 
 const json = (body, status = 200, extra = {}) =>
