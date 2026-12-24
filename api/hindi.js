@@ -86,7 +86,10 @@ export default async function handler(request) {
 
     /* ------------------------------- playback ------------------------------ */
     if (episode) {
-      const result = await episodeAnimeSalt(episode, { proxyBase: origin });
+      const result = await episodeAnimeSalt(episode, {
+        proxyBase: origin,
+        debug: searchParams.get('debug') === '1',
+      });
       const stats = serverStats(result.servers);
       return noStore({
         success: true,

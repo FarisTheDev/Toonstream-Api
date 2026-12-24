@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
+  absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
   parseSeasonButtons, parseSeriesMeta, resolveCdnSource, serverStats, stripTags,
 } from '../lib/animesalt.js';
@@ -276,4 +276,71 @@ test('base and proxy are environment-driven, never hard-coded', () => {
   assert.equal(animesaltBase({ ANIMESALT_BASE: 'https://mirror.example/' }), 'https://mirror.example');
   assert.equal(animesaltProxy({}), '');
   assert.equal(stripTags('<b>Hello</b>&#39;world&#39;'), "Hello 'world'");
+});
+
+
+/* ------------------------- metadata that was wrong live ------------------- */
+
+test('protocol-relative covers are absolutized', () => {
+  assert.equal(absoluteImage('//image.tmdb.org/t/p/w500/x.jpg'), 'https://image.tmdb.org/t/p/w500/x.jpg');
+  assert.equal(absoluteImage('https://image.tmdb.org/x.jpg'), 'https://image.tmdb.org/x.jpg');
+  assert.equal(absoluteImage(''), null);
+  assert.equal(absoluteImage('javascript:alert(1)'), null);
+});
+
+test('a series year comes from the year link, never from stray page text', () => {
+  const html = `
+    <h1 class="entry-title">Naruto Shippuden</h1>
+    <a href="/category/year/2007/">2007</a>
+    <script>var promo = { until: "2025" };</script>
+    <footer>© 2025 AnimeSalt</footer>`;
+  const meta = parseSeriesMeta(html, 'naruto-shippuden');
+  assert.equal(meta.year, 2007);
+});
+
+test('a series with no year link reports null instead of guessing', () => {
+  const meta = parseSeriesMeta('<h1 class="entry-title">Some Show</h1><footer>© 2025</footer>', 'some-show');
+  assert.equal(meta.year, null);
+});
+
+test('the site logo is not used as a series poster', () => {
+  const html = `
+    <h1 class="entry-title">Spy x Family</h1>
+    <img src="https://animesalt.cx/wp-content/uploads/cropped-AnimeSalticon.png">
+    <img src="//image.tmdb.org/t/p/w500/3r4LYFuXrg3G8fepysr4xSLWnQL.jpg">`;
+  const meta = parseSeriesMeta(html, 'spy-x-family');
+  assert.equal(meta.poster, 'https://image.tmdb.org/t/p/w500/3r4LYFuXrg3G8fepysr4xSLWnQL.jpg');
+});
+
+test('getVideo is called with the CDN video page as Referer', async () => {
+  const real = globalThis.fetch;
+  let seen = null;
+  globalThis.fetch = async (url, init = {}) => {
+    seen = init.headers;
+    return jsonResponse({ hls: true, videoSource: 'https://ravok.buzz/hls/x/master.m3u8?md5=1&expires=2' });
+  };
+  try {
+    await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, { referer: 'https://animesalt.cx/' });
+    assert.equal(seen.referer, 'https://ravok.buzz/video/abc12345',
+      'the player page is the Referer; the site page travels in the body');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('debug mode explains what came back instead of guessing', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<html>Just a moment...</html>', {
+    status: 403, headers: { 'content-type': 'text/html' },
+  });
+  try {
+    const source = await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, { debug: true });
+    assert.equal(source.status, 'no-media');
+    assert.equal(source.error, 'getVideo answered 403');
+    assert.equal(source.probe.httpStatus, 403);
+    assert.equal(source.probe.contentType, 'text/html');
+    assert.match(source.probe.snippet, /Just a moment/);
+  } finally {
+    globalThis.fetch = real;
+  }
 });
