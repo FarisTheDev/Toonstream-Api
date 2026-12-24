@@ -308,9 +308,10 @@ function stubNetwork({ aio = null, series = null } = {}) {
 
     if (target.includes('graphql.anilist.co')) {
       const { query, variables = {} } = JSON.parse(init.body);
-      if (/Page\(perPage/.test(query)) {
+      if (/Page\(/.test(query)) {
         return jsonResponse({ data: { Page: { media: Object.values(RAW).slice(0, 3).map((m) => ({
           id: m.id, format: m.format, episodes: m.episodes, seasonYear: m.seasonYear,
+          status: m.status, averageScore: m.averageScore,
           startDate: m.startDate, title: m.title, coverImage: m.coverImage,
         })) } } });
       }
@@ -438,6 +439,30 @@ test('streams come back normalised, Hindi first, playable before torrents', asyn
     assert.equal(process.env.AIOSTREAMS_CONFIG, 'cfg-test');
   } finally {
     delete process.env.AIOSTREAMS_CONFIG;
+    net.restore();
+  }
+});
+
+test('the browse grid is AniList trendings or a search, as cards', async () => {
+  const net = stubNetwork();
+  try {
+    const { default: handler } = await import('../api/anime.js');
+
+    const popular = await (await handler(new Request('https://api.example/api/anime?popular=1'))).json();
+    assert.equal(popular.data.mode, 'popular');
+    assert.equal(popular.data.query, null);
+    assert.equal(popular.data.items.length, 3);
+    const card = popular.data.items[0];
+    assert.equal(card.href, `#/anime?anilist=${card.anilistId}`);
+    assert.equal(card.id, `anilist:${card.anilistId}`);
+    assert.ok(card.title && card.image, 'a card without art is a blank tile');
+    assert.equal(card.rating, '8.4');
+
+    const searched = await (await handler(new Request('https://api.example/api/anime?search=naruto'))).json();
+    assert.equal(searched.data.mode, 'search');
+    assert.equal(searched.data.query, 'naruto');
+    assert.equal(searched.stats.count, searched.data.items.length);
+  } finally {
     net.restore();
   }
 });

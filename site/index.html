@@ -226,6 +226,7 @@
       <a href="#/" data-nav="home">Home</a>
       <a href="#/series" data-nav="series">Series</a>
       <a href="#/movies" data-nav="movies">Movies</a>
+      <a href="#/anime" data-nav="anime">Anime</a>
       <a href="#/browse" data-nav="browse">Browse</a>
       <a href="#/schedule" data-nav="schedule">Schedule</a>
     </nav>
@@ -629,14 +630,61 @@ async function viewSeries(slug) {
 
 const animeHash = (anilist, extra = '') => `#/anime?anilist=${anilist}${extra}`;
 
+function animeCardMarkup(item) {
+  const badge = item.rating ? `★ ${item.rating}` : (item.year || '');
+  const sub = [item.format ? item.format.replace('_', ' ') : null,
+    item.episodes ? `${item.episodes} ep` : null, item.status ? item.status.toLowerCase() : null]
+    .filter(Boolean).join(' · ');
+  return `<a class="card" href="${esc(item.href || animeHash(item.anilistId))}">
+    ${poster(item.title, item.image, { badge })}
+    <h3>${esc(item.title || 'Untitled')}</h3><p>${esc(sub)}</p></a>`;
+}
+
+/** #/anime with no id: AniList search + trending, the way into the player. */
+async function viewAnimeBrowse(params) {
+  const q = (params.get('search') || '').trim();
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head"><h2>Anime</h2><span class="hint">AniList metadata · AIOStreams playback</span></div>
+    ${skeletonGrid(12)}</section></div>`;
+
+  let items = [];
+  let error = null;
+  try {
+    const d = await api('/api/anime', q ? { search: q } : { popular: 1 });
+    items = d.items || [];
+  } catch (err) {
+    error = err;
+  }
+
+  app.innerHTML = `<div class="wrap"><section class="section">
+    <div class="section-head">
+      <h2>${q ? `AniList · “${esc(q)}”` : 'Trending on AniList'}</h2>
+      <span class="hint">${items.length} title${items.length === 1 ? '' : 's'} · seasons split like TMDB</span>
+    </div>
+    <form id="animeSearch" style="display:flex;gap:8px;margin:0 0 18px;flex-wrap:wrap">
+      <input class="aio-input" name="q" type="search" value="${esc(q)}" placeholder="Search any anime by title…"
+        aria-label="Search anime on AniList"
+        style="flex:1;min-width:220px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:inherit;font:inherit">
+      <button class="btn" type="submit">Search</button>
+      ${q ? '<a class="mini ghost" href="#/anime" style="align-self:center">Clear</a>' : ''}
+    </form>
+    ${error ? errorState(error.message || 'AniList did not answer.')
+      : items.length ? `<div class="grid">${items.map(animeCardMarkup).join('')}</div>`
+      : `<div class="state"><h3>Nothing on AniList for that</h3>
+          <p>Try the English title, or a shorter phrase.</p></div>`}
+  </section></div>`;
+
+  document.getElementById('animeSearch')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const value = new FormData(ev.currentTarget).get('q')?.toString().trim() || '';
+    location.hash = value ? `#/anime?search=${encodeURIComponent(value)}` : '#/anime';
+  });
+}
+
 async function viewAnime(params) {
   const anilist = Math.floor(Number(params.get('anilist') || 0)) || null;
   const slug = params.get('slug') || '';
-  if (!anilist && !slug) {
-    app.innerHTML = `<div class="wrap"><section class="section">
-      ${errorState('Pick a series first: this page needs an AniList id or a series slug.')}</section></div>`;
-    return;
-  }
+  if (!anilist && !slug) return viewAnimeBrowse(params);
 
   app.innerHTML = `<div class="wrap"><div class="detail"><div class="sk sk-card"></div>
     <div><div class="sk" style="height:26px;width:55%"></div><div class="sk sk-line" style="width:90%"></div>
@@ -1257,6 +1305,17 @@ async function viewWatch(slug) {
         ${d.episodeUrl ? `Still nothing? Compare with the <a href="${esc(safeUrl(d.episodeUrl))}" target="_blank" rel="noopener">source page</a>.` : ''}</div>` : ''}
     </div>
 
+    <section class="section">
+      <div class="section-head"><h2>AIOStreams sources</h2>
+        <span class="hint">another host list · direct HLS · Hindi first</span></div>
+      <div class="state" id="aioPanel" style="border:0;background:transparent">
+        <p>These players are whatever Tooniboy publishes. AIOStreams is a second opinion:
+          it asks your configured addons for this same episode and hands back direct links.</p>
+        <button class="btn" id="aioFind" type="button">Find this episode on AIOStreams</button>
+        <a class="mini ghost" style="margin-left:8px" href="#/anime">Browse AniList instead</a>
+      </div>
+    </section>
+
     ${(d.episodes || []).length ? `<section class="section">
       <div class="section-head"><h2>More episodes</h2><span class="hint">${d.episodes.length} listed</span></div>
       <div class="eps">${d.episodes.slice(0, 60).map((e) => `
@@ -1308,7 +1367,46 @@ async function viewWatch(slug) {
   });
 
   wireServerBar((i) => player.select(i));
+
+  /* Tooniboy slugs carry the season/episode ("naruto-1x2"), which is exactly
+   * what the AniList season list needs to line up. Resolve on demand — most
+   * visits never touch AIOStreams. */
+  document.getElementById('aioFind')?.addEventListener('click', async () => {
+    const panel = document.getElementById('aioPanel');
+    if (!panel) return;
+    const match = String(slug).match(/-(\d+)x(\d+)$/);
+    const seasonNo = Number(match?.[1] || 1) || 1;
+    const episodeNo = Number(match?.[2] || 1) || 1;
+    const seriesTitle = d.seriesTitle || String(d.title || slug).replace(/-\d+x\d+$/i, '');
+    panel.innerHTML = `<p class="hint">Matching “${esc(seriesTitle)}” on AniList…</p>`;
+
+    try {
+      const tree = await api('/api/anime', {
+        title: seriesTitle,
+        year: d.year,
+        episodes: Array.isArray(d.episodes) && d.episodes.length ? d.episodes.length : undefined,
+      });
+      const seasons = tree.seasons || [];
+      const season = seasons.find((x) => x.number === seasonNo)
+        || (seasons.length === 1 ? seasons[0] : null);
+      if (!season) {
+        panel.innerHTML = `<p>AniList lists ${seasons.length} season(s) for this title and none matches
+          season ${esc(seasonNo)} of the Tooniboy page. Pick the right one by hand:</p>
+          <div class="chips" style="margin-top:10px">${seasons.map((x) => `<a class="chip"
+            href="${animeHash(x.anilistId)}">${esc(x.title || `Season ${x.number}`)}</a>`).join('')}</div>`;
+        return;
+      }
+      location.hash = `#/anime/watch?anilist=${esc(season.anilistId)}&ep=${esc(episodeNo)}`
+        + `&title=${encodeURIComponent(season.title || tree.title || seriesTitle)}`;
+    } catch (err) {
+      panel.innerHTML = `<p>${esc(err.message || 'AniList lookup failed.')}</p>
+        ${err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
+        <p class="hint">AIOStreams needs <code>AIOSTREAMS_CONFIG</code> on the API deployment.</p>
+        <a class="btn" href="#/anime">Browse AniList</a>`;
+    }
+  });
 }
+
 
 /* ------------------------------ movie detail ----------------------------- */
 
@@ -1404,7 +1502,7 @@ function parseHash() {
   return { segs, params: new URLSearchParams(queryPart || '') };
 }
 
-const NAV_MAP = { '': 'home', series: 'series', movies: 'movies', browse: 'browse', schedule: 'schedule' };
+const NAV_MAP = { '': 'home', series: 'series', movies: 'movies', anime: 'anime', browse: 'browse', schedule: 'schedule' };
 
 async function route() {
   const { segs, params } = parseHash();

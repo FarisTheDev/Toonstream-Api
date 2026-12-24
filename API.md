@@ -1098,6 +1098,32 @@ curl "https://<your-host>/api/anime?anilist=1735"
 curl "https://<your-host>/api/anime?slug=naruto"          # resolved via /api/series + title match
 curl "https://<your-host>/api/anime?title=Naruto&year=2002"
 curl "https://<your-host>/api/anime?anilist=20&episodes=1"  # just the episode ids
+
+# grid feeds (what #/anime renders before you pick a title)
+curl "https://<your-host>/api/anime?popular=1"            # AniList trending
+curl "https://<your-host>/api/anime?search=naruto&page=1" # AniList search
+```
+
+The grid modes answer a flat card list instead of a tree — enough to render a
+poster grid without a second round trip:
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "mode": "popular",              // "popular" | "search"
+    "query": null,
+    "items": [
+      {
+        "anilistId": 1735, "id": "anilist:1735", "title": "Naruto: Shippuden",
+        "image": "https://…/cover.jpg", "year": 2007, "format": "TV",
+        "status": "FINISHED", "episodes": 500, "rating": "8.4",
+        "href": "#/anime?anilist=1735"
+      }
+    ]
+  },
+  "stats": { "count": 24 }
+}
 ```
 
 ```jsonc

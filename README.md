@@ -949,9 +949,13 @@ CORS-safe `streamUrl`, `quality`, and `languages` with **Hindi sorted first**.
 An `infoHash`-only answer is reported as `status: "torrent"` rather than being
 dressed up as a player, and `needsDebrid` flags an all-torrent response.
 
-In the frontend, `#/anime?anilist=<id>` shows the season selector and episode
-grid, `#/anime/watch?anilist=<season>&ep=<n>` plays it, and every Tooniboy
-series page now links to both via **Seasons & episodes (AniList)**.
+In the frontend, `#/anime` is the way in — AniList trending plus a title search
+(`/api/anime?popular=1`, `?search=`) — and `#/anime?anilist=<id>` shows the
+season selector and episode grid. `#/anime/watch?anilist=<season>&ep=<n>` plays
+it through the same player as everything else. Two entry points exist beyond the
+nav item: every Tooniboy series page links to **Seasons & episodes (AniList)**,
+and every Tooniboy episode page has an **AIOStreams sources** panel that resolves
+that exact `series-SxE` slug to an AniList season + episode and jumps there.
 
 ### Verifying that players actually *play*
 

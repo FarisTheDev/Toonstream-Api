@@ -4,7 +4,7 @@ export const config = { runtime: 'edge' };
 
 import { json, guardMethod } from '../lib/helper.js';
 import {
-  buildSeasonGraph, episodesFor, loadGraph, normalizeAnime, resolveTitle,
+  browseAnime, buildSeasonGraph, episodesFor, loadGraph, normalizeAnime, resolveTitle,
 } from '../lib/anilist.js';
 import { DEFAULT_INSTANCE, fetchStreams, normalizeStreams } from '../lib/aiostreams.js';
 
@@ -35,6 +35,24 @@ export default async function handler(request) {
   const episodeParam = searchParams.get('episode');
 
   try {
+    /* ------------------------------- browse -------------------------------- */
+    // `?popular=1` or `?search=<title>`: the grid behind #/anime, so AIOStreams
+    // playback is reachable without already knowing an AniList id.
+    const searchTerm = (searchParams.get('search') || '').trim();
+    const popular = searchParams.get('popular');
+    if (!anilistId && (searchTerm || popular)) {
+      const items = await browseAnime({
+        search: searchTerm,
+        page: Math.max(1, Math.floor(Number(searchParams.get('page') || 1)) || 1),
+        perPage: Math.min(50, Math.max(1, Math.floor(Number(searchParams.get('perPage') || 24)) || 24)),
+      });
+      return json({
+        success: true,
+        data: { items, mode: searchTerm ? 'search' : 'popular', query: searchTerm || null },
+        stats: { count: items.length },
+      });
+    }
+
     /* ------------------------------ playback ------------------------------ */
     if (anilistId && episodeParam !== null && episodeParam !== '') {
       const episode = Number(episodeParam);
