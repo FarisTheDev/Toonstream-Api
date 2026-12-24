@@ -14,8 +14,8 @@ import assert from 'node:assert/strict';
 import {
   absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
-  parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming, proxyStreamUrl,
-  resolveCdnSource, serverStats, stripTags, verifyPlayback,
+  matchSeries, parseLoosePayload, parseSeasonButtons, parseSeriesMeta, probeFraming,
+  proxyStreamUrl, resolveCdnSource, resolveHindiEpisode, serverStats, stripTags, verifyPlayback,
 } from '../lib/animesalt.js';
 
 /* --------------------------------- helpers -------------------------------- */
@@ -524,6 +524,53 @@ test('framing is measured, not assumed', async () => {
 
     globalThis.fetch = respond({});
     assert.equal((await probeFraming('https://h/p')).frameable, true, 'no header means frameable');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+/* ------------------ another catalogue's episode → this one ---------------- */
+
+test('a Tooniboy-style title resolves to an AnimeSalt episode slug', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /animesalt\.cx\/\?s=/);
+    return htmlResponse(LISTING_HTML);
+  };
+  try {
+    const result = await resolveHindiEpisode({ title: 'Naruto: Shippuden', season: 19, episode: 400 });
+    assert.equal(result.seriesSlug, 'naruto-shippuden');
+    assert.equal(result.episodeSlug, 'naruto-shippuden-19x400');
+    assert.equal(result.href, '#/hindi/watch?episode=naruto-shippuden-19x400');
+    assert.equal(result.score, 100);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('a title AnimeSalt does not carry comes back unmatched, with candidates', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => htmlResponse(LISTING_HTML);
+  try {
+    const result = await resolveHindiEpisode({ title: 'Demon Slayer Kimetsu no Yaiba', season: 1, episode: 1 });
+    assert.equal(result.matched, false);
+    assert.equal(result.episodeSlug, undefined);
+    assert.ok(result.href.startsWith('#/hindi?search='), 'the fallback is a search, not a wrong episode');
+    assert.ok(result.candidates.length >= 1);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('GET /api/hindi?title= resolves an episode and says so in stats', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => htmlResponse(LISTING_HTML);
+  try {
+    const { default: handler } = await import('../api/hindi.js');
+    const body = await (await handler(new Request('https://api.example/api/hindi?title=Naruto%20Shippuden&season=19&episode=400'))).json();
+    assert.equal(body.success, true);
+    assert.equal(body.data.episodeSlug, 'naruto-shippuden-19x400');
+    assert.equal(body.stats.matched, 1);
   } finally {
     globalThis.fetch = real;
   }

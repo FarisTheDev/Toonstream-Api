@@ -588,6 +588,7 @@ async function viewSeries(slug) {
         </div>
         ${active?.episodes?.length ? `<a class="btn" href="#/watch/${esc(slugOf(active.episodes[0].url))}">▶ Start watching</a>` : ''}
         <a class="mini ghost" style="margin-left:8px" href="#/anime?slug=${encodeURIComponent(slug)}">Seasons &amp; episodes (AniList)</a>
+        <a class="mini ghost" style="margin-left:8px" href="#/hindi?slug=${encodeURIComponent(slug)}">Hindi dub (AnimeSalt)</a>
       </div>
     </div>
 
@@ -779,7 +780,8 @@ async function viewAnimeWatch(params) {
       <div class="player-shell"><div class="sk" style="width:100%;height:100%"></div></div>
       <div class="sk sk-line" style="width:40%;margin-top:16px"></div></div></div>`;
 
-  const back = `<div class="section" style="padding-top:0"><a class="mini ghost" href="${animeHash(anilist)}">← All seasons</a></div>`;
+  const back = `<div class="section" style="padding-top:0"><a class="mini ghost" href="${animeHash(anilist)}">← All seasons</a>
+    ${title ? `<a class="mini ghost" style="margin-left:8px" href="#/hindi?search=${encodeURIComponent(title)}">Hindi dub (AnimeSalt)</a>` : ''}</div>`;
   let d;
   try {
     d = await api('/api/anime', { anilist, episode });
@@ -1517,6 +1519,17 @@ async function viewWatch(slug) {
       </div>
     </section>
 
+    <section class="section">
+      <div class="section-head"><h2>AnimeSalt · Hindi dub</h2>
+        <span class="hint">Hindi/Tamil/Telugu audio · its own CDN</span></div>
+      <div class="state" id="hindiPanel" style="border:0;background:transparent">
+        <p>The players above are Tooniboy's. AnimeSalt is a separate catalogue that carries
+          Hindi dubs — this looks the same episode up there and plays it from its own players.</p>
+        <button class="btn" id="hindiFind" type="button">Play this episode from AnimeSalt</button>
+        <a class="mini ghost" style="margin-left:8px" href="#/hindi">Browse Hindi dubs</a>
+      </div>
+    </section>
+
     ${(d.episodes || []).length ? `<section class="section">
       <div class="section-head"><h2>More episodes</h2><span class="hint">${d.episodes.length} listed</span></div>
       <div class="eps">${d.episodes.slice(0, 60).map((e) => `
@@ -1604,6 +1617,36 @@ async function viewWatch(slug) {
         ${err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
         <p class="hint">AIOStreams needs <code>AIOSTREAMS_CONFIG</code> on the API deployment.</p>
         <a class="btn" href="#/anime">Browse AniList</a>`;
+    }
+  });
+
+  /* The Hindi dub lives on a different site with its own naming, so the match
+   * is made by the API (title → series → <slug>-<s>x<e>) and its confidence is
+   * reported here rather than assumed. */
+  document.getElementById('hindiFind')?.addEventListener('click', async () => {
+    const panel = document.getElementById('hindiPanel');
+    if (!panel) return;
+    const match = String(slug).match(/-(\d+)x(\d+)$/);
+    const seasonNo = Number(match?.[1] || 1) || 1;
+    const episodeNo = Number(match?.[2] || 1) || 1;
+    const seriesTitle = d.seriesTitle || String(d.title || slug).replace(/-\d+x\d+$/i, '');
+    panel.innerHTML = `<p class="hint">Looking for “${esc(seriesTitle)}” in the Hindi catalogue…</p>`;
+
+    try {
+      const found = await api('/api/hindi', { title: seriesTitle, season: seasonNo, episode: episodeNo });
+      if (found?.episodeSlug) {
+        location.hash = found.href;
+        return;
+      }
+      panel.innerHTML = `<p>AnimeSalt does not list “${esc(seriesTitle)}”.</p>
+        ${(found?.candidates || []).length ? `<p class="hint">What it does list:
+          ${esc((found.candidates || []).slice(0, 5).join(', '))}</p>` : ''}
+        <a class="btn" href="${esc(found?.href || '#/hindi')}">Search the Hindi catalogue</a>
+        <a class="mini ghost" style="margin-left:8px" href="#/hindi">Browse Hindi dubs</a>`;
+    } catch (err) {
+      panel.innerHTML = `<p>${esc(err.message || 'AnimeSalt lookup failed.')}</p>
+        ${err.body?.hint ? `<p class="hint">${esc(err.body.hint)}</p>` : ''}
+        <a class="btn" href="#/hindi">Browse Hindi dubs</a>`;
     }
   });
 }
