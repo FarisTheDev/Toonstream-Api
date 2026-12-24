@@ -23,6 +23,7 @@ export const config = { runtime: 'edge' };
 import { json, guardMethod } from '../lib/helper.js';
 import {
   episodeAnimeSalt, popularAnimeSalt, searchAnimeSalt, seriesAnimeSalt, serverStats,
+  verifyPlayback,
 } from '../lib/animesalt.js';
 
 function noStore(data, status = 200) {
@@ -91,6 +92,14 @@ export default async function handler(request) {
         debug: searchParams.get('debug') === '1',
       });
       const stats = serverStats(result.servers);
+
+      // `?verify=1`: play what we just handed out. The manifest is signed for
+      // this machine, so only this machine can answer the question.
+      if (searchParams.get('verify') === '1') {
+        await Promise.all(result.servers.map(async (server) => {
+          if (server.playback === 'stream') server.verify = await verifyPlayback(server);
+        }));
+      }
       return noStore({
         success: true,
         data: {

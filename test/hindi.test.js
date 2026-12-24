@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import {
   absoluteImage, animesaltBase, animesaltProxy, decodeBase64, episodeAnimeSalt, parseCards,
   parseCdnEmbeds, parseEpisodeSlug, parseEpisodes, parseMultiLangTracks,
-  parseSeasonButtons, parseSeriesMeta, resolveCdnSource, serverStats, stripTags,
+  parseLoosePayload, parseSeasonButtons, parseSeriesMeta, resolveCdnSource, serverStats,
+  stripTags, verifyPlayback,
 } from '../lib/animesalt.js';
 
 /* --------------------------------- helpers -------------------------------- */
@@ -401,6 +402,65 @@ test('getVideo is called the way the CDN page calls it, cookies included', async
     assert.match(post.headers.cookie, /sess=abc123/, 'the player page\'s cookie is reused');
     // the priming GET came first, so the jar was filled before the POST
     assert.ok(seen.findIndex((call) => call.url.includes('/video/')) < seen.indexOf(post));
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+
+/* ------------------- what the CDN actually answers (live) ------------------ */
+
+test('single-quoted getVideo payloads are parsed, not thrown away', () => {
+  // Verbatim shape from the deployed API: single quotes, no JSON.
+  const raw = "{'hls':true,'videoImage':'https:\\/\\/as-cdn30.top\\/p\\/abc.','videoSource':'https:\\/\\/ravok.buzz\\/cdn\\/hls\\/63e9\\/master.m3u8?md5=x&expires=1'}";
+  const payload = parseLoosePayload(raw);
+  assert.equal(payload.hls, true);
+  assert.match(payload.videoSource, /master\.m3u8/);
+
+  // A real JSON payload still parses as JSON.
+  assert.deepEqual(parseLoosePayload('{"hls":false,"videoSource":"https://x/y.mp4"}'),
+    { hls: false, videoSource: 'https://x/y.mp4' });
+
+  assert.throws(() => parseLoosePayload('<html>nope</html>'), /no videoSource/);
+});
+
+test('the fast path now uses the signed manifest directly', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/video/')) return new Response('', { status: 200, headers: { 'set-cookie': 'a=b' } });
+    return new Response("{'hls':true,'videoSource':'https:\\/\\/ravok.buzz\\/cdn\\/hls\\/z\\/master.m3u8?md5=1&expires=2'}", {
+      status: 200, headers: { 'content-type': 'text/html' },
+    });
+  };
+  try {
+    const source = await resolveCdnSource({ host: 'ravok.buzz', hash: 'abc12345' }, { referer: 'https://animesalt.cx/' });
+    assert.equal(source.status, 'direct');
+    assert.match(source.mediaUrl, /master\.m3u8\?md5=1&expires=2/);
+    assert.equal(source.hls, true);
+    assert.equal(source.probe.cookies, 1);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('verify plays the URL we handed out and reads the manifest', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /\/api\/stream\?url=/);
+    return new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\nindex.m3u8', {
+      status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+    });
+  };
+  try {
+    const result = await verifyPlayback({ streamUrl: 'https://api.example/api/stream?url=x' });
+    assert.equal(result.ok, true);
+    assert.equal(result.firstLine, '#EXTM3U');
+    assert.equal(result.contentType, 'application/vnd.apple.mpegurl');
+
+    const broken = await verifyPlayback({ streamUrl: 'https://api.example/api/stream?url=y' });
+    assert.equal(broken.ok, true, 'a manifest is a manifest');
+    assert.equal((await verifyPlayback({ streamUrl: null })).ok, false);
   } finally {
     globalThis.fetch = real;
   }
