@@ -157,6 +157,10 @@ export default async function handler(request) {
       },
     });
   } catch (err) {
-    return json({ success: false, error: err.message }, err.status || 500);
+    return json({
+      success: false,
+      error: err.message,
+      ...(searchParams.get('debug') === '1' && err.details ? { debug: err.details } : {}),
+    }, err.status || 500);
   }
 }
